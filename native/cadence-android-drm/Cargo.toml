@@ -4,6 +4,7 @@
 name = "cadence-android-drm"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 
 # Built from source so the JNI entry points carry Cadence's package name
 # (`app.cadence.backend.engine.media`); a library built for another package would

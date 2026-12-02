@@ -4,6 +4,7 @@
 name = "cadence-native-rs"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 
 # The shim's JNI + (incrementally) its orchestration in Rust. Builds libcadence-native.so, the
 # library NativeWrapper loads, replacing the C++ native_wrapper.cpp JNI. The StoreServices C++ glue
