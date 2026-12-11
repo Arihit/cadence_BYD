@@ -119,16 +119,36 @@ class PlaybackService : MediaSessionService() {
 
             override fun createMediaSource(mediaItem: MediaItem): androidx.media3.exoplayer.source.MediaSource {
                 val uri = mediaItem.localConfiguration?.uri?.toString().orEmpty()
-                val webId = app.cadence.backend.engine.stream.WebPlayback.trackIdOf(uri)
+                val isCatalogue = StreamPlayback.trackIdOf(uri) != null ||
+                    app.cadence.backend.engine.stream.WebPlayback.trackIdOf(uri) != null
+                val localUri = if (isCatalogue) {
+                    LocalDownloadedMedia.resolveUri(
+                        context = applicationContext,
+                        trackId = mediaItem.mediaId,
+                        title = mediaItem.mediaMetadata.title?.toString().orEmpty(),
+                        artist = mediaItem.mediaMetadata.artist?.toString().orEmpty(),
+                        album = mediaItem.mediaMetadata.albumTitle?.toString().orEmpty(),
+                    )
+                } else {
+                    null
+                }
+                val webId = if (localUri == null) app.cadence.backend.engine.stream.WebPlayback.trackIdOf(uri) else null
                 val cached = webId?.let { aacCache.cachedFile(it) }
-                val effective = if (cached != null) {
-                    MediaItem.Builder()
+                val effective = when {
+                    localUri != null -> {
+                        CadenceLog.i("player", "playing local download: ${mediaItem.mediaId} -> $localUri")
+                        MediaItem.Builder()
+                            .setMediaId(mediaItem.mediaId)
+                            .setUri(localUri)
+                            .setMediaMetadata(mediaItem.mediaMetadata)
+                            .build()
+                    }
+                    cached != null -> MediaItem.Builder()
                         .setMediaId(mediaItem.mediaId)
                         .setUri(android.net.Uri.fromFile(cached))
                         .setMediaMetadata(mediaItem.mediaMetadata)
                         .build()
-                } else {
-                    mediaItem
+                    else -> mediaItem
                 }
                 return baseMediaSourceFactory.createMediaSource(effective)
             }
@@ -461,7 +481,7 @@ class PlaybackService : MediaSessionService() {
             fun itemWithScheme(index: Int, scheme: String): String? = index
                 .takeIf { it != C.INDEX_UNSET && it < player.mediaItemCount }
                 ?.let(player::getMediaItemAt)
-                ?.takeIf { it.localConfiguration?.uri?.scheme == scheme }
+                ?.takeIf { it.localConfiguration?.uri?.scheme == scheme && !LocalDownloadedMedia.hasLocal(it) }
                 ?.mediaId
             fun streamed(index: Int): String? = itemWithScheme(index, StreamPlayback.SCHEME)
             fun webStreamed(index: Int): String? = itemWithScheme(index, app.cadence.backend.engine.stream.WebPlayback.SCHEME)

@@ -40,11 +40,29 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (android.os.Build.VERSION.SDK_INT >= 35) requestHighestRefreshRate()
         handle(intent)
-        if (app.cadence.core.theme.ApiCompat.needsNotificationPermission()) {
-            registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-
         val container = container
+        val audioPerm = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        val missingPerms = buildList {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(this@MainActivity, audioPerm) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                add(audioPerm)
+            }
+            if (app.cadence.core.theme.ApiCompat.needsNotificationPermission() &&
+                androidx.core.content.ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (missingPerms.isNotEmpty()) {
+            registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+                if (granted[audioPerm] == true) {
+                    app.cadence.playback.LocalDownloadedMedia.refreshAsync(applicationContext, container.scope)
+                }
+            }.launch(missingPerms.toTypedArray())
+        }
         setContent {
             val settings by container.settings.state.collectAsStateWithLifecycle()
             val albumArtFlow = remember {
