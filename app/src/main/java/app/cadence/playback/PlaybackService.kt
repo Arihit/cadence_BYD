@@ -146,6 +146,9 @@ class PlaybackService : MediaSessionService() {
                 .build()
 
         val initialPlayer = buildDeckPlayer(handleAudioFocus = true)
+        val savedPlayback = container.settings.state.value
+        initialPlayer.shuffleModeEnabled = savedPlayback.shuffleMode
+        initialPlayer.repeatMode = sanitizeRepeatMode(savedPlayback.repeatMode)
         activePlayer = initialPlayer
         secondaryPlayer = buildDeckPlayer(handleAudioFocus = false)
         CadenceLog.i("player", "alac=native float=${useFloatOutput(container.settings.state.value)}")

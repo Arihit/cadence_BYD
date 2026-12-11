@@ -103,6 +103,17 @@ class PlayerController(
                     }
                 }
                 override fun onIsPlayingChanged(isPlaying: Boolean) { if (!isPlaying) persist() }
+                override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                    if (!stationMode && settings.state.value.shuffleMode != shuffleModeEnabled) {
+                        settings.update { it.copy(shuffleMode = shuffleModeEnabled) }
+                    }
+                }
+                override fun onRepeatModeChanged(repeatMode: Int) {
+                    val normalized = sanitizeRepeatMode(repeatMode)
+                    if (settings.state.value.repeatMode != normalized) {
+                        settings.update { it.copy(repeatMode = normalized) }
+                    }
+                }
             })
             restoreIfIdle(c)
             sync()
@@ -112,30 +123,38 @@ class PlayerController(
     /** Current position, read on demand (the lyrics view polls this every frame). */
     fun position(): Long = controller?.currentPosition ?: 0L
 
-    fun play(tracks: List<TrackInfo>, startIndex: Int = 0, shuffle: Boolean = false, contextTitle: String? = null) {
+    fun play(tracks: List<TrackInfo>, startIndex: Int = 0, shuffle: Boolean? = null, contextTitle: String? = null) {
         startQueue(tracks, startIndex, shuffle, contextTitle, isStation = false)
     }
 
     private fun startQueue(
         tracks: List<TrackInfo>,
         startIndex: Int = 0,
-        shuffle: Boolean = false,
+        shuffle: Boolean? = null,
         contextTitle: String? = null,
         isStation: Boolean = false,
     ) {
         val c = controller ?: return
         val tapped = tracks.getOrNull(startIndex)
-        if (!shuffle && tapped != null && !tapped.track.available) return
+        if (shuffle != true && tapped != null && !tapped.track.available) return
         val playable = tracks.filter { it.track.available }
         if (playable.isEmpty()) return
+        val wasStation = stationMode
         stationMode = isStation
         stationFeedId = null
         _state.value = _state.value.copy(
             contextTitle = contextTitle,
             autoplayFrom = if (isStation && playable.size > 1) 1 else -1,
         )
-        c.shuffleModeEnabled = shuffle
-        val start = if (shuffle) playable.indices.random() else playable.indexOfFirst { it.id == tapped?.id }.coerceAtLeast(0)
+        val effectiveShuffle = resolveShuffleForQueue(
+            explicitShuffle = shuffle,
+            currentShuffle = c.shuffleModeEnabled,
+            savedShuffle = settings.state.value.shuffleMode,
+            isStation = isStation,
+            wasStation = wasStation,
+        )
+        c.shuffleModeEnabled = effectiveShuffle
+        val start = if (shuffle == true) playable.indices.random() else playable.indexOfFirst { it.id == tapped?.id }.coerceAtLeast(0)
         c.setMediaItems(playable.map(::item), start, 0)
         c.prepare()
         c.play()
@@ -474,8 +493,12 @@ class PlayerController(
     }
 
     private fun restoreIfIdle(c: MediaController) {
-        if (restored || c.mediaItemCount > 0 || !settings.state.value.resumeOnLaunch) return
+        if (restored || c.mediaItemCount > 0) return
         restored = true
+        val savedSettings = settings.state.value
+        c.shuffleModeEnabled = savedSettings.shuffleMode
+        c.repeatMode = sanitizeRepeatMode(savedSettings.repeatMode)
+        if (!savedSettings.resumeOnLaunch) return
         val lib = library.state.value
         val tracks = lib.lastQueue.mapNotNull(repo::track)
         if (tracks.isEmpty()) return
@@ -483,6 +506,25 @@ class PlayerController(
         // app should not spend mobile data. Playback prepares it (see [togglePlay]).
         c.setMediaItems(tracks.map(::item), lib.lastIndex.coerceIn(0, tracks.lastIndex), lib.lastPositionMs)
     }
+}
+
+internal fun sanitizeRepeatMode(mode: Int): Int = when (mode) {
+    Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ONE
+    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ALL
+    else -> Player.REPEAT_MODE_OFF
+}
+
+internal fun resolveShuffleForQueue(
+    explicitShuffle: Boolean?,
+    currentShuffle: Boolean,
+    savedShuffle: Boolean,
+    isStation: Boolean,
+    wasStation: Boolean,
+): Boolean = when {
+    isStation -> false
+    explicitShuffle != null -> explicitShuffle
+    wasStation -> savedShuffle
+    else -> currentShuffle
 }
 
 /**

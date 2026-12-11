@@ -1,0 +1,64 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - '.gitignore'
+  workflow_dispatch:
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure optional release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.CADENCE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.CADENCE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.CADENCE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.CADENCE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            cat > "$RUNNER_TEMP/signing.properties" <<EOF
+          storeFile=$RUNNER_TEMP/release.jks
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+            echo "CADENCE_SIGNING=$RUNNER_TEMP/signing.properties" >> "$GITHUB_ENV"
+            echo "Using custom release keystore."
+          else
+            echo "No CADENCE_KEYSTORE_BASE64 secret found; falling back to debug keystore."
+          fi
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests
+        run: ./gradlew :backend:testDebugUnitTest :app:testDebugUnitTest --build-cache --no-daemon
+
+      - name: Build release APK
+        run: ./gradlew :app:assembleRelease --build-cache --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cadence-byd-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 30

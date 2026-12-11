@@ -35,8 +35,8 @@ data class UserSettings(
     val pureBlack: Boolean = false,
     val contrast: ContrastLevel = ContrastLevel.Standard,
     val grayscaleArtwork: Boolean = false,
-    val reduceMotion: Boolean = false,
-    val motionCovers: Boolean = true,
+    val reduceMotion: Boolean = true,
+    val motionCovers: Boolean = false,
     val showQuality: Boolean = true,
     // Downloads
     /** Default SAF tree; null = Music/Cadence. */
@@ -74,14 +74,17 @@ data class UserSettings(
     // Lyrics
     val lyricsScale: Float = 1f,
     val lyricsAlign: LyricsAlign = LyricsAlign.Start,
-    val lyricsBlur: Boolean = true,
-    val karaoke: Boolean = true,
+    val lyricsBlur: Boolean = false,
+    val karaoke: Boolean = false,
     val lyricsAnchor: Float = 0.3f,
     val lyricsWeight: Int = 800,
     val lyricsPulse: Boolean = false,
     val amllLyricsFallback: Boolean = false,
     // Playback
     val autoplay: Boolean = true,
+    val shuffleMode: Boolean = false,
+    /** Persisted repeat mode: 0 = Off, 1 = One, 2 = All (matches Media3 Player.REPEAT_MODE_*). */
+    val repeatMode: Int = 0,
     val skipSilence: Boolean = false,
     val transitionMode: TransitionMode = TransitionMode.Gapless,
     val crossfadeSeconds: Int = 5,
@@ -98,9 +101,9 @@ data class UserSettings(
     /** Dither for the 16-bit output path (the last stage, before quantization). */
     val dspDither: DitherConfig = DitherConfig(),
     /** Seconds of the next song decrypted ahead of time; 0 = off, -1 = the whole song. */
-    val streamPreloadNextSec: Int = 30,
+    val streamPreloadNextSec: Int = 10,
     /** Seconds of the previous song kept ready so "back" starts at once; 0 = off. */
-    val streamPreloadPreviousSec: Int = 15,
+    val streamPreloadPreviousSec: Int = 0,
     /** Disk budget for decrypted streaming audio, in MB. */
     val streamCacheEnabled: Boolean = true,
     val streamCacheMb: Int = 2048,
@@ -143,7 +146,7 @@ data class UserSettings(
     val listeningHistory: Boolean = true,
     val resumeOnLaunch: Boolean = true,
     // Feel
-    val haptics: Boolean = true,
+    val haptics: Boolean = false,
     // Updates
     val updateChannel: UpdateChannel = UpdateChannel.Release,
     val autoCheckUpdates: Boolean = true,
