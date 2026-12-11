@@ -66,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +74,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.cadence.LocalContainer
+import app.cadence.core.theme.LocalReduceMotion
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import app.cadence.backend.model.Album
 import app.cadence.backend.model.Artist
 import app.cadence.backend.model.Playlist
@@ -207,7 +211,8 @@ fun AlbumTile(album: Album, subtitle: String, width: Dp = 156.dp, onClick: () ->
             .alpha(if (album.available) 1f else 0.38f)
             .padding(bottom = 8.dp),
     ) {
-        Artwork(album.id, album.colors, Modifier.fillMaxWidth(), RoundedCornerShape(16.dp), coverUrl = album.cover)
+        val tilePx = with(LocalDensity.current) { width.roundToPx() }
+        Artwork(album.id, album.colors, Modifier.fillMaxWidth(), RoundedCornerShape(16.dp), coverUrl = album.cover, sizeHintPx = tilePx)
         Text(album.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -230,7 +235,8 @@ fun PlaylistTile(playlist: Playlist, width: Dp = 156.dp, onClick: () -> Unit) {
             .alpha(if (playlist.available) 1f else 0.38f)
             .padding(bottom = 8.dp),
     ) {
-        Artwork(playlist.id, playlist.colors, Modifier.fillMaxWidth(), RoundedCornerShape(16.dp), coverUrl = playlist.cover)
+        val tilePx = with(LocalDensity.current) { width.roundToPx() }
+        Artwork(playlist.id, playlist.colors, Modifier.fillMaxWidth(), RoundedCornerShape(16.dp), coverUrl = playlist.cover, sizeHintPx = tilePx)
         Text(playlist.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
         // Recommendation/radio cards carry no tracklist until opened, so a song count would read "0".
         // Show the curator/description instead and only count songs once they're actually loaded.
@@ -257,22 +263,33 @@ fun ArtistAvatar(artist: Artist, size: Dp = 112.dp, onClick: () -> Unit) {
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Artwork(artist.id, listOf(artist.color, "#1B1B1F", artist.color), Modifier.size(size), shape, coverUrl = artist.cover)
+        val avatarPx = with(LocalDensity.current) { size.roundToPx() }
+        Artwork(artist.id, listOf(artist.color, "#1B1B1F", artist.color), Modifier.size(size), shape, coverUrl = artist.cover, sizeHintPx = avatarPx)
     if (menu) ArtistActionSheet(artist) { menu = false }
         Text(artist.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
     }
 }
 
-/** Animated bars marking the playing row. */
+/** Animated bars marking the playing row; static when paused or reduce-motion is enabled. */
 @Composable
 fun EqualizerBars(playing: Boolean, modifier: Modifier = Modifier) {
-    val t = rememberInfiniteTransition(label = "eq")
+    val reduce = LocalReduceMotion.current
     val color = MaterialTheme.colorScheme.primary
+    if (!playing || reduce) {
+        val heights = if (playing) floatArrayOf(0.55f, 0.95f, 0.65f) else floatArrayOf(0.3f, 0.3f, 0.3f)
+        Row(modifier.size(18.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+            heights.forEach { h ->
+                Box(Modifier.weight(1f).fillMaxHeight(h).clip(RoundedCornerShape(2.dp)).background(color))
+            }
+        }
+        return
+    }
+    val t = rememberInfiniteTransition(label = "eq")
     Row(modifier.size(18.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
         listOf(420, 300, 520).forEach { period ->
             val h by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(period), RepeatMode.Reverse), label = "bar")
             Box(
-                Modifier.weight(1f).fillMaxHeight(if (playing) h else 0.3f)
+                Modifier.weight(1f).fillMaxHeight(h)
                     .clip(RoundedCornerShape(2.dp)).background(color),
             )
         }
@@ -306,21 +323,33 @@ fun downloadSong(@Suppress("UNUSED_PARAMETER") context: android.content.Context,
 @Composable
 fun TrackDownloadButton(info: TrackInfo) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val downloadJobs by app.cadence.backend.engine.DownloadEngine.jobs.collectAsStateWithLifecycle()
-    val downloadJob = downloadJobs.firstOrNull { it.trackId == info.id }
+    val downloadJob by remember(info.id) {
+        app.cadence.backend.engine.DownloadEngine.jobs
+            .map { jobs -> jobs.firstOrNull { it.trackId == info.id } }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(app.cadence.backend.engine.DownloadEngine.jobs.value.firstOrNull { it.trackId == info.id })
     // Done this session, or found on the device from an earlier one (the registry survives restarts).
-    val onDevice by app.cadence.backend.engine.media.DownloadRegistry.downloaded.collectAsStateWithLifecycle()
+    val isOnDevice by remember(info.id) {
+        app.cadence.backend.engine.media.DownloadRegistry.downloaded
+            .map { info.id in it }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(info.id in app.cadence.backend.engine.media.DownloadRegistry.downloaded.value)
     val haptic = rememberHaptic()
-    if (downloadJob?.active == true) {
+    val job = downloadJob
+    if (job?.active == true) {
         Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-            DownloadStatusIcon(listOf(downloadJob), stringResource(R.string.cd_downloading_named, info.track.title))
+            DownloadStatusIcon(listOf(job), stringResource(R.string.cd_downloading_named, info.track.title))
         }
     } else {
         IconButton(onClick = {
             haptic(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
             downloadSong(ctx, info)
         }) {
-            DownloadStatusIcon(if (downloadJob != null) listOf(downloadJob) else emptyList(), stringResource(R.string.cd_download_song), completed = downloadJob?.phase == "done" || (downloadJob == null && info.id in onDevice))
+            DownloadStatusIcon(
+                if (job != null) listOf(job) else emptyList(),
+                stringResource(R.string.cd_download_song),
+                completed = job?.phase == "done" || (job == null && isOnDevice),
+            )
         }
     }
 }
@@ -337,12 +366,24 @@ fun TrackRow(
     trailing: @Composable (() -> Unit)? = null,
 ) {
     val c = LocalContainer.current
-    val state by c.player.state.collectAsStateWithLifecycle()
-    val lib by c.library.state.collectAsStateWithLifecycle()
-    val isCurrent = state.current?.id == info.id
-    val isFav = lib.isFavorite(info.id, c.repository.favoriteTrackIds)
+    // Narrow per-row state slices so playback ticks, queue updates, or library writes don't recompose every visible row.
+    val playStatus by remember(info.id) {
+        c.player.state
+            .map { s -> if (s.current?.id == info.id) (if (s.isPlaying) 2 else 1) else 0 }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        c.player.state.value.let { s -> if (s.current?.id == info.id) (if (s.isPlaying) 2 else 1) else 0 },
+    )
+    val isCurrent = playStatus != 0
+    val isPlayingCurrent = playStatus == 2
+    val isFav by remember(info.id) {
+        c.library.state
+            .map { it.isFavorite(info.id, c.repository.favoriteTrackIds) }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(c.library.state.value.isFavorite(info.id, c.repository.favoriteTrackIds))
     val available = info.track.available
     val haptic = LocalHapticFeedback.current
+    val thumbPx = with(LocalDensity.current) { 48.dp.roundToPx() }
     var longPressSheet by remember { mutableStateOf(false) }
     ListItem(
         modifier = modifier
@@ -356,10 +397,10 @@ fun TrackRow(
         colors = ListItemDefaults.colors(containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent),
         leadingContent = {
             Box(Modifier.size(if (showArtwork) 48.dp else 28.dp), contentAlignment = Alignment.Center) {
-                if (showArtwork) Artwork(info.album.id, info.album.colors, Modifier.size(48.dp), RoundedCornerShape(10.dp), coverUrl = info.album.cover)
+                if (showArtwork) Artwork(info.album.id, info.album.colors, Modifier.size(48.dp), RoundedCornerShape(10.dp), coverUrl = info.album.cover, sizeHintPx = thumbPx)
                 if (isCurrent) {
                     if (showArtwork) Box(Modifier.matchParentSize().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)))
-                    EqualizerBars(state.isPlaying)
+                    EqualizerBars(isPlayingCurrent)
                 } else if (!showArtwork && leadingNumber != null) {
                     Text("$leadingNumber", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

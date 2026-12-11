@@ -570,13 +570,18 @@ fun PlaylistScreen(id: String) {
         if (tracks.isEmpty()) item(key = "empty") {
             TextButton(onClick = { adding = true }, modifier = Modifier.padding(20.dp)) { Text(stringResource(R.string.detail_add_some_songs)) }
         }
-        itemsIndexed(reorder.order, key = { _, at -> "p$at-${tracks.getOrNull(at)?.id}" }) { i, at ->
+        itemsIndexed(
+            reorder.order,
+            key = { _, at -> "p$at-${tracks.getOrNull(at)?.id}" },
+            contentType = { _, _ -> "track" },
+        ) { i, at ->
             val t = tracks.getOrNull(at) ?: return@itemsIndexed
+            val rowAnim = if (own && !app.cadence.core.theme.LocalReduceMotion.current) Modifier.animateItem() else Modifier
             TrackRow(
                 t, onClick = { c.player.play(tracks, at, contextTitle = playlist.title) },
                 modifier = Modifier
                     .height(PLAYLIST_ROW)
-                    .reorderItem(reorder, i, Modifier.animateItem())
+                    .reorderItem(reorder, i, rowAnim)
                     .reorderOnLongPress(reorder, at, enabled = own, onMove = commit)
                     .background(if (reorder.isDragging(i)) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent),
                 trailing = if (!own) null else ({

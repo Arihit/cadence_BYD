@@ -50,9 +50,13 @@ import javax.net.ssl.SSLException
 private object CoverStore {
     private const val SOURCE_SIZE = 1024 // single high-res source fetched per cover.
 
+    private class CachedBitmap(val bitmap: Bitmap, val image: ImageBitmap)
+
     // Downsampled bitmaps keyed by "id@bucketPx"; bounded by bytes so large covers evict small ones.
-    private val mem = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt().coerceAtLeast(4 * 1024 * 1024)) {
-        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    private val mem = object : LruCache<String, CachedBitmap>(
+        (Runtime.getRuntime().maxMemory() / 4).toInt().coerceIn(16 * 1024 * 1024, 64 * 1024 * 1024),
+    ) {
+        override fun sizeOf(key: String, value: CachedBitmap) = value.bitmap.byteCount
     }
     // Serialises the download of a given source so concurrent composables don't fetch it twice.
     private val locks = object : LruCache<String, Mutex>(256) {
@@ -67,9 +71,13 @@ private object CoverStore {
     val networkEpoch: StateFlow<Long> = _networkEpoch
     private val callbackRegistered = AtomicBoolean(false)
 
-    fun cached(id: String, targetPx: Int): Bitmap? = mem.get("$id@${bucketFor(targetPx)}")
+    fun cached(id: String, targetPx: Int): ImageBitmap? = mem.get("$id@${bucketFor(targetPx)}")?.image
 
-    suspend fun load(context: Context, url: String, targetPx: Int): Bitmap? {
+    suspend fun load(context: Context, url: String, targetPx: Int): Bitmap? = loadEntry(context, url, targetPx)?.bitmap
+
+    suspend fun loadImage(context: Context, url: String, targetPx: Int): ImageBitmap? = loadEntry(context, url, targetPx)?.image
+
+    private suspend fun loadEntry(context: Context, url: String, targetPx: Int): CachedBitmap? {
         val id = coverId(url)
         val bucket = bucketFor(targetPx)
         val memKey = "$id@$bucket"
@@ -81,8 +89,9 @@ private object CoverStore {
             if (!source.exists()) downloadSource(context.applicationContext, url, source)
             if (!source.exists()) return null
             val scaled = withContext(Dispatchers.IO) { decodeDownsampled(source, bucket) } ?: return null
-            mem.put(memKey, scaled)
-            return scaled
+            val entry = CachedBitmap(scaled, scaled.asImageBitmap())
+            mem.put(memKey, entry)
+            return entry
         }
     }
 
@@ -159,20 +168,21 @@ private object CoverStore {
 @Composable
 fun rememberCover(coverUrl: String?, targetPx: Int = 512): ImageBitmap? {
     val context = LocalContext.current
-    val id = coverUrl?.let { coverId(it) }
+    val id = remember(coverUrl) { coverUrl?.let { coverId(it) } }
     // A target of zero means "not measured yet": nothing is looked up or decoded until there is a
     // real size, so a cover is decoded once, at the size it is drawn at.
-    var bitmap by remember(id, targetPx) {
+    var image by remember(id, targetPx) {
         mutableStateOf(if (targetPx > 0) id?.let { CoverStore.cached(it, targetPx) } else null)
     }
+    if (image != null) return image
     val epoch by CoverStore.networkEpoch.collectAsState()
     LaunchedEffect(id, targetPx, epoch) {
         if (targetPx <= 0) return@LaunchedEffect
         val url = coverUrl ?: return@LaunchedEffect
-        if (bitmap != null) return@LaunchedEffect
-        bitmap = CoverStore.load(context, url, targetPx)
+        if (image != null) return@LaunchedEffect
+        image = CoverStore.loadImage(context, url, targetPx)
     }
-    return bitmap?.asImageBitmap()
+    return image
 }
 
 /**

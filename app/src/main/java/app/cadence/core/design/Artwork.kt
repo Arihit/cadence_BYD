@@ -9,6 +9,7 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.util.LruCache
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -147,28 +148,34 @@ fun Artwork(
     shape: Shape = RoundedCornerShape(12.dp),
     square: Boolean = true,
     coverUrl: String? = null,
+    sizeHintPx: Int = 0,
 ) {
-    val bmp = remember(key) { ArtworkRenderer.bitmap(key, colors).asImageBitmap() }
-    // Size the fetch to the drawn box (measured once), so one high-res download serves every use.
-    // A plain Box keeps the original layout (BoxWithConstraints + a sole matchParentSize child
-    // collapses to zero inside a weighted Row, e.g. the mini-player).
-    var targetPx by remember { mutableIntStateOf(0) }
-    // Nothing is decoded until the box has been measured: the procedural art shows for that one
-    // frame. It used to fall back to 512 px until then, so every thumbnail decoded the cover twice
-    // -- once at 512, once at its real size a frame later -- and left the 512 px bitmap (1 MB) in
-    // the cache, where it pushed out covers that were actually on screen.
+    // Only render the 512x512 procedural bitmap when there is no remote cover URL at all.
+    // For remote covers, use a cheap solid seed color while loading so fast scrolling never
+    // allocates and software-draws 1 MB bitmaps on the UI thread for transient placeholders.
+    val procedural = if (coverUrl == null) {
+        remember(key) { ArtworkRenderer.bitmap(key, colors).asImageBitmap() }
+    } else {
+        null
+    }
+    var targetPx by remember(sizeHintPx) { mutableIntStateOf(sizeHintPx) }
     val remote = rememberCover(coverUrl, targetPx)
-    Box(
-        (if (square) modifier.aspectRatio(1f) else modifier)
-            .clip(shape)
-            .onSizeChanged { if (it.width > 0) targetPx = it.width },
-    ) {
-        Image(
-            bitmap = remote ?: bmp,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            colorFilter = if (LocalMonochrome.current) grayscale else null,
-            modifier = Modifier.matchParentSize(),
-        )
+    val boxMod = (if (square) modifier.aspectRatio(1f) else modifier)
+        .clip(shape)
+        .let { m -> if (sizeHintPx <= 0) m.onSizeChanged { if (it.width > 0 && targetPx != it.width) targetPx = it.width } else m }
+    Box(boxMod) {
+        val shown = remote ?: procedural
+        if (shown != null) {
+            Image(
+                bitmap = shown,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                colorFilter = if (LocalMonochrome.current) grayscale else null,
+                modifier = Modifier.matchParentSize(),
+            )
+        } else {
+            val placeholder = remember(colors) { ArtworkRenderer.seed(colors).copy(alpha = 0.35f) }
+            Box(Modifier.matchParentSize().background(placeholder))
+        }
     }
 }

@@ -591,7 +591,7 @@ fun LibrarySectionScreen(kind: LibraryKind) {
                 } else if (songs.isEmpty()) item(key = "no-match") {
                     Empty(stringResource(R.string.library_search_no_match, query.trim()))
                 }
-                items(songs, key = { it.id }) { t -> TrackRow(t, onClick = { c.player.play(songs, songs.indexOf(t), contextTitle = kind.title) }) }
+                items(songs, key = { it.id }, contentType = { "track" }) { t -> TrackRow(t, onClick = { c.player.play(songs, songs.indexOf(t), contextTitle = kind.title) }) }
             }
         }
         item(key = "pad") { Box(Modifier.height(24.dp)) }
