@@ -149,7 +149,7 @@ data class UserSettings(
     val haptics: Boolean = false,
     // Updates
     val updateChannel: UpdateChannel = UpdateChannel.Release,
-    val autoCheckUpdates: Boolean = true,
+    val autoCheckUpdates: Boolean = false,
     val skippedUpdateTag: String? = null,
     val lastUpdateCheckMs: Long = 0L,
 )

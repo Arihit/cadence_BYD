@@ -13,7 +13,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "app.cadence"
+        applicationId = "app.cadence.byd"
         minSdk = 29
         targetSdk = 37
         versionCode = providers.gradleProperty("cadence.versionCode").orNull?.toInt() ?: 17

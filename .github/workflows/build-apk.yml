@@ -56,6 +56,12 @@ jobs:
       - name: Build release APK
         run: ./gradlew :app:assembleRelease --build-cache --no-daemon
 
+      - name: Verify APK signature
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+          APK="app/build/outputs/apk/release/app-release.apk"
+          "$APKSIGNER" verify --print-certs --verbose "$APK"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:

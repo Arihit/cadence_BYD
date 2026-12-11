@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name" translatable="false">Cadence</string>
+    <string name="app_name" translatable="false">Cadence BYD</string>
 
     <!-- Settings · Appearance · Language -->
     <string name="settings_language">Language</string>
