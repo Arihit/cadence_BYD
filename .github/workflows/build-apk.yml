@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -68,3 +68,11 @@ jobs:
           name: cadence-byd-apk
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30
+
+      - name: Publish latest GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Cadence BYD (Latest)
+          make_latest: true
+          files: app/build/outputs/apk/release/app-release.apk

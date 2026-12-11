@@ -186,7 +186,7 @@ object LocalDownloadedMedia {
     fun hasLocal(item: MediaItem): Boolean {
         val trackId = item.mediaId
         if (trackId.isBlank()) return false
-        if (trackId in resolvedCache || trackId in DownloadRegistry.downloaded.value) return true
+        if (resolvedCache.containsKey(trackId) || trackId in DownloadRegistry.downloaded.value) return true
         val title = item.mediaMetadata.title?.toString().orEmpty()
         val artist = item.mediaMetadata.artist?.toString().orEmpty()
         val album = item.mediaMetadata.albumTitle?.toString().orEmpty()
