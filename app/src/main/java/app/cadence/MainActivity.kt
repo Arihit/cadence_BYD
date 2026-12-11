@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        requestHighestRefreshRate()
+        if (android.os.Build.VERSION.SDK_INT >= 35) requestHighestRefreshRate()
         handle(intent)
         if (app.cadence.core.theme.ApiCompat.needsNotificationPermission()) {
             registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)

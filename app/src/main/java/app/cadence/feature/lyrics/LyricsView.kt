@@ -51,6 +51,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -143,11 +146,22 @@ private fun SyncedLyrics(
     contentColor: Color,
     modifier: Modifier,
 ) {
-    // Frame-synced playback clock. Only draw phases and derived state read it, so lines don't recompose per frame.
+    // Playback clock paused when backgrounded; line-by-line mode polls at 100 ms instead of every frame.
     val clock = remember { mutableLongStateOf(position()) }
-    LaunchedEffect(isPlaying) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(isPlaying, settings.karaoke, lifecycle) {
         clock.longValue = position()
-        while (isPlaying) withFrameMillis { clock.longValue = position() }
+        if (!isPlaying) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (settings.karaoke) {
+                while (true) withFrameMillis { clock.longValue = position() }
+            } else {
+                while (true) {
+                    clock.longValue = position()
+                    delay(100)
+                }
+            }
+        }
     }
     val cursor by remember(lines) { derivedStateOf { LyricTiming.cursor(lines, clock.longValue) } }
     val activeIndex = when (val c = cursor) { is LyricCursor.Line -> c.index; is LyricCursor.Gap -> c.nextIndex }

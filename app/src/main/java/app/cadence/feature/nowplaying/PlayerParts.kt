@@ -64,7 +64,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,13 +103,22 @@ import kotlin.math.sin
 val PlayerGutter = 24.dp
 val IconInset = 12.dp
 
-/** Playback position that advances every frame while playing. */
+/** Playback position polled while visible and playing; throttled to avoid saturating the UI thread. */
 @Composable
 fun rememberPlaybackClock(isPlaying: Boolean, position: () -> Long): State<Long> {
     val clock = remember { mutableLongStateOf(position()) }
-    LaunchedEffect(isPlaying) {
+    val reduce = LocalReduceMotion.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(isPlaying, reduce, lifecycle) {
         clock.longValue = position()
-        while (isPlaying) withFrameMillis { clock.longValue = position() }
+        if (!isPlaying) return@LaunchedEffect
+        val intervalMs = if (reduce) 250L else 100L
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                clock.longValue = position()
+                delay(intervalMs)
+            }
+        }
     }
     return clock
 }
@@ -116,14 +128,14 @@ fun rememberPlaybackClock(isPlaying: Boolean, position: () -> Long): State<Long>
 fun PlayerBackground(modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     val reduce = LocalReduceMotion.current
-    val t by rememberInfiniteTransition(label = "bg").animateFloat(
+    val phaseState = if (reduce) null else rememberInfiniteTransition(label = "bg").animateFloat(
         0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(24_000, easing = LinearEasing)), label = "t",
     )
     val blobs = listOf(cs.primaryContainer, cs.tertiaryContainer, cs.secondaryContainer)
     // Its own layer: the drift redraws this canvas every frame, and without a layer that re-recorded
     // the whole player sheet (and everything drawn over it) every frame too.
     Canvas(modifier.fillMaxSize().graphicsLayer().background(cs.surfaceContainerLowest)) {
-        val phase = if (reduce) 0f else t
+        val phase = phaseState?.value ?: 0f
         blobs.forEachIndexed { i, c ->
             val a = phase + i * 2.1f
             val center = Offset(
@@ -159,8 +171,9 @@ fun MorphPlayButton(isPlaying: Boolean, onClick: () -> Unit, modifier: Modifier 
     val morph = remember { Morph(MaterialShapes.Circle.normalized(), MaterialShapes.Cookie9Sided.normalized()) }
     val reduce = LocalReduceMotion.current
     val progress by animateFloatAsState(if (isPlaying) 1f else 0f, spring(0.55f, Spring.StiffnessMediumLow), label = "morph")
-    val spinState = rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(16_000, easing = LinearEasing)), label = "r")
-    val spin by spinState
+    val spinState = if (reduce || !isPlaying) null else rememberInfiniteTransition(label = "spin").animateFloat(
+        0f, 360f, infiniteRepeatable(tween(16_000, easing = LinearEasing)), label = "r",
+    )
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.88f else 1f, spring(0.4f, Spring.StiffnessMedium), label = "press")
@@ -178,7 +191,7 @@ fun MorphPlayButton(isPlaying: Boolean, onClick: () -> Unit, modifier: Modifier 
         Box(
             Modifier
                 .matchParentSize()
-                .graphicsLayer { rotationZ = if (reduce || !isPlaying) 0f else spin }
+                .graphicsLayer { rotationZ = spinState?.value ?: 0f }
                 .clip(shape)
                 .background(color),
         )

@@ -148,7 +148,11 @@ class WaveTap(private val hub: WaveHub) {
  * sink (rather than in the audio-processor chain) means it also sees float output, which
  * bypasses processors, and it can ask the sink how far the output has really played.
  */
-class WaveAudioSink(sink: AudioSink, private val tap: WaveTap) : ForwardingAudioSink(sink) {
+class WaveAudioSink(
+    sink: AudioSink,
+    private val tap: WaveTap,
+    private val enabled: () -> Boolean = { true },
+) : ForwardingAudioSink(sink) {
     private var lastPresentationUs = Long.MIN_VALUE
 
     override fun configure(config: AudioSink.AudioSinkConfig) {
@@ -159,14 +163,17 @@ class WaveAudioSink(sink: AudioSink, private val tap: WaveTap) : ForwardingAudio
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        val active = enabled()
         // The same buffer is offered again until the sink has room for it; analyse it only once.
-        if (presentationTimeUs != lastPresentationUs) {
+        if (active && presentationTimeUs != lastPresentationUs) {
             lastPresentationUs = presentationTimeUs
             tap.handle(buffer, presentationTimeUs)
         }
         val handled = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
-        val playedUs = super.getCurrentPositionUs(false)
-        if (playedUs != AudioSink.CURRENT_POSITION_NOT_SET) tap.played(playedUs)
+        if (active) {
+            val playedUs = super.getCurrentPositionUs(false)
+            if (playedUs != AudioSink.CURRENT_POSITION_NOT_SET) tap.played(playedUs)
+        }
         return handled
     }
 

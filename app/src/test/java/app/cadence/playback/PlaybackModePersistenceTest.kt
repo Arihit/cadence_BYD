@@ -81,5 +81,7 @@ class PlaybackModePersistenceTest {
         assertFalse(defaults.karaoke)
         assertEquals(10, defaults.streamPreloadNextSec)
         assertEquals(0, defaults.streamPreloadPreviousSec)
+        assertEquals(0, defaults.streamAheadMb)
+        assertEquals(0, defaults.streamBehindMb)
     }
 }

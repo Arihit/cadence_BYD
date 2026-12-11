@@ -336,7 +336,8 @@ fun AppShell(openPlayerRequest: Int, linkText: String? = null, linkRequest: Int 
                             composable<ProfileRoute> { ProfileScreen() }
                         }
                     }
-                    if (hasTrack && !chrome.immersive) {
+                    val miniVisible by remember { derivedStateOf { expand.value < 0.99f } }
+                    if (hasTrack && !chrome.immersive && miniVisible) {
                         MiniPlayer(
                             onExpand = { settle(1f) },
                             dragModifier = sheetDrag,

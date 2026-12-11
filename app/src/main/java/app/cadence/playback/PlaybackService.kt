@@ -88,7 +88,7 @@ class PlaybackService : MediaSessionService() {
                         ) { container.settings.state.value.bitPerfectUsb },
                     )
                     .build()
-                    .let { WaveAudioSink(it, waveTap) }
+                    .let { WaveAudioSink(it, waveTap) { container.settings.state.value.waveStyle != app.cadence.state.settings.WaveStyle.Material } }
                     // Outermost: the custom EQ edits the PCM before the wave tap and the output see it.
                     // A disabled/flat config makes this a pure pass-through.
                     .let { sink -> DspAudioSink(sink, loudness = FileLoudnessStore(java.io.File(filesDir, "dsp/loudness.json"))) { container.settings.state.value.let { s -> DspSettings(s.dspReplayGain, s.dspTone, s.dspEq, s.dspChannel, s.dspDither, bypassed = dspBypassed(s.bitPerfectUsb, usbOutput)) } } }
@@ -157,9 +157,13 @@ class PlaybackService : MediaSessionService() {
         val refreshQueueWindow = attachQueueFollower(streams)
         attachDeckQueueListeners(initialPlayer, refreshQueueWindow)
         secondaryPlayer?.let { attachDeckQueueListeners(it, refreshQueueWindow) }
-        // The waveform is credited to the position that is audible, whether or not a screen shows it.
+        // The waveform is credited to the position that is audible when a waveform style is active.
         scope.launch {
             while (true) {
+                if (container.settings.state.value.waveStyle == app.cadence.state.settings.WaveStyle.Material) {
+                    delay(500)
+                    continue
+                }
                 delay(50)
                 val p = activePlayer ?: continue
                 val duration = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
@@ -246,9 +250,12 @@ class PlaybackService : MediaSessionService() {
 
         scope.launch {
             while (true) {
-                delay(20)
-                val primary = activePlayer ?: continue
-                val secondary = secondaryPlayer ?: continue
+                val primary = activePlayer
+                val secondary = secondaryPlayer
+                if (primary == null || secondary == null) {
+                    delay(500)
+                    continue
+                }
                 val settings = container.settings.state.value
                 val bypassed = settings.transitionMode == TransitionMode.Gapless ||
                     dspBypassed(settings.bitPerfectUsb, usbOutput) ||
@@ -257,10 +264,12 @@ class PlaybackService : MediaSessionService() {
 
                 if (bypassed) {
                     if (overlapping || preCuedForKey != null) resetSecondary(primary)
+                    delay(500)
                     continue
                 }
 
                 if (overlapping) {
+                    delay(20)
                     val plan = overlapPlan ?: continue
                     val currentIdx = primary.currentMediaItemIndex
                     if (currentIdx != overlapOutIndex || primary.currentPosition < plan.fadeOutStartMs - 1_500L) {
@@ -300,6 +309,7 @@ class PlaybackService : MediaSessionService() {
                     continue
                 }
 
+                delay(250)
                 if (!primary.isPlaying) continue
                 val outIndex = primary.currentMediaItemIndex
                 val inIndex = primary.nextMediaItemIndex

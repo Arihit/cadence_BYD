@@ -108,8 +108,8 @@ data class UserSettings(
     val streamCacheEnabled: Boolean = true,
     val streamCacheMb: Int = 2048,
     /** Whole songs kept ready after and before the playing one, in MB; 0 = only the preload above. */
-    val streamAheadMb: Int = 500,
-    val streamBehindMb: Int = 500,
+    val streamAheadMb: Int = 0,
+    val streamBehindMb: Int = 0,
     /** Whether that window may also be filled over a metered connection. */
     val streamWindowOnMobile: Boolean = false,
     /** Decode to 32-bit float so 24-bit masters are not reduced to 16-bit on output. */
