@@ -7,7 +7,6 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.media3.common.MediaItem
 import app.cadence.backend.engine.CadenceLog
-import app.cadence.backend.engine.media.DownloadRecord
 import app.cadence.backend.engine.media.DownloadRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,13 +29,35 @@ internal object LocalTrackMatcher {
     private val leadingTrackNo = Regex("^\\d{1,3}\\s+")
     private val audioExt = Regex("\\.(m4a|mp4|flac|mp3|aac|alac|wav|ogg)$", RegexOption.IGNORE_CASE)
 
-    fun norm(s: String?): String = s.orEmpty().trim().lowercase().replace(ws, " ")
+    fun norm(s: String?): String {
+        val cleaned = s.orEmpty().trim().lowercase().replace(ws, " ")
+        return if (cleaned == "<unknown>" || cleaned == "unknown" || cleaned == "unknown artist" || cleaned == "unknown album") "" else cleaned
+    }
 
     /** Extracts a normalized title candidate from a Cadence download filename like `01 Song.m4a` or `01 Artist - Song.m4a`. */
     fun stemFromFileName(displayName: String): String {
         val noExt = audioExt.replace(displayName.trim(), "")
         return norm(leadingTrackNo.replace(noExt, ""))
     }
+
+    /** Extracts `(artist, album)` from a relative path like `Music/Cadence/<artist>/<album>/`. */
+    fun artistAlbumFromRelativePath(relativePath: String?): Pair<String?, String?> {
+        val raw = relativePath.orEmpty().replace('\\', '/').trim('/')
+        val afterRoot = when {
+            raw.equals("Music/Cadence", ignoreCase = true) -> ""
+            raw.startsWith("Music/Cadence/", ignoreCase = true) -> raw.substring("Music/Cadence/".length)
+            else -> ""
+        }
+        if (afterRoot.isEmpty()) return null to null
+        val parts = afterRoot.split('/').filter { it.isNotBlank() }
+        return when {
+            parts.size >= 2 -> parts[parts.size - 2] to parts[parts.size - 1]
+            else -> null to null
+        }
+    }
+
+    private fun textMatches(want: String, cand: String): Boolean =
+        want == cand || want in cand || cand in want
 
     fun matches(
         title: String,
@@ -53,25 +74,39 @@ internal object LocalTrackMatcher {
         val candArtist = norm(candidate.artist)
         val candAlbum = norm(candidate.album)
 
-        if (candTitle.isNotEmpty() && candTitle == wantTitle) {
-            val artistOk = wantArtist.isEmpty() || candArtist.isEmpty() ||
-                wantArtist == candArtist || wantArtist in candArtist || candArtist in wantArtist
-            val albumOk = wantAlbum.isEmpty() || candAlbum.isEmpty() ||
-                wantAlbum == candAlbum || wantAlbum in candAlbum || candAlbum in wantAlbum
-            if (artistOk && albumOk) return true
+        // Never cross-match a local file whose known artist or album contradicts the requested track.
+        if (wantArtist.isNotEmpty() && candArtist.isNotEmpty() && !textMatches(wantArtist, candArtist)) {
+            return false
+        }
+        if (wantAlbum.isNotEmpty() && candAlbum.isNotEmpty() && !textMatches(wantAlbum, candAlbum)) {
+            return false
         }
 
-        // Fallback when MediaStore tags are missing or the file came from a direct folder scan.
         val stem = stemFromFileName(candidate.displayName)
-        if (stem == wantTitle) return true
-        if (wantArtist.isNotEmpty() && stem == "$wantArtist - $wantTitle") return true
-        if (stem.endsWith(" - $wantTitle")) {
-            val fileArtist = stem.removeSuffix(" - $wantTitle").trim()
-            if (wantArtist.isEmpty() || fileArtist == wantArtist || wantArtist in fileArtist || fileArtist in wantArtist) {
-                return true
-            }
+        val fileArtist = if (stem.endsWith(" - $wantTitle")) {
+            stem.removeSuffix(" - $wantTitle").trim()
+        } else {
+            ""
         }
-        return false
+        if (wantArtist.isNotEmpty() && fileArtist.isNotEmpty() && !textMatches(wantArtist, fileArtist)) {
+            return false
+        }
+
+        val titleMatched = (candTitle.isNotEmpty() && candTitle == wantTitle) ||
+            stem == wantTitle ||
+            (wantArtist.isNotEmpty() && stem == "$wantArtist - $wantTitle") ||
+            fileArtist.isNotEmpty()
+        if (!titleMatched) return false
+
+        // When the track specifies an artist, require positive artist (or exact album) confirmation so
+        // two same-title songs by different singers never collide on a title-only filename.
+        if (wantArtist.isNotEmpty()) {
+            val artistConfirmed = (candArtist.isNotEmpty() && textMatches(wantArtist, candArtist)) ||
+                (fileArtist.isNotEmpty() && textMatches(wantArtist, fileArtist))
+            val albumConfirmed = wantAlbum.isNotEmpty() && candAlbum.isNotEmpty() && textMatches(wantAlbum, candAlbum)
+            return artistConfirmed || albumConfirmed
+        }
+        return true
     }
 
     fun findBest(
@@ -80,12 +115,14 @@ internal object LocalTrackMatcher {
         album: String,
         candidates: List<IndexedLocalTrack>,
     ): IndexedLocalTrack? {
+        val wantArtist = norm(artist)
         val wantAlbum = norm(album)
         val matched = candidates.filter { matches(title, artist, album, it) }
         if (matched.isEmpty()) return null
-        // Prefer an exact album match, then the newest file.
+        // Prefer exact artist + exact album match, then exact album match, then the newest file.
         return matched.sortedWith(
-            compareByDescending<IndexedLocalTrack> { wantAlbum.isNotEmpty() && norm(it.album) == wantAlbum }
+            compareByDescending<IndexedLocalTrack> { wantArtist.isNotEmpty() && norm(it.artist) == wantArtist }
+                .thenByDescending { wantAlbum.isNotEmpty() && norm(it.album) == wantAlbum }
                 .thenByDescending { it.dateAddedMs },
         ).firstOrNull()
     }
@@ -98,6 +135,7 @@ internal object LocalTrackMatcher {
 object LocalDownloadedMedia {
     @Volatile private var indexed: List<IndexedLocalTrack> = emptyList()
     @Volatile private var indexedByTitle: Map<String, List<IndexedLocalTrack>> = emptyMap()
+    @Volatile private var indexedByUri: Map<String, IndexedLocalTrack> = emptyMap()
     @Volatile private var lastScanMs: Long = 0L
     private val resolvedCache = ConcurrentHashMap<String, String>()
     private val recordScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
@@ -121,6 +159,7 @@ object LocalDownloadedMedia {
                 MediaStore.Audio.Media.ALBUM,
                 MediaStore.Audio.Media.DISPLAY_NAME,
                 MediaStore.Audio.Media.DATE_ADDED,
+                MediaStore.Audio.Media.RELATIVE_PATH,
             )
             appCtx.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -132,13 +171,20 @@ object LocalDownloadedMedia {
                 while (c.moveToNext()) {
                     val id = c.getLong(0)
                     val title = c.getString(1)
-                    val artist = c.getString(2)
-                    val album = c.getString(3)
+                    val relPath = c.getString(6)
+                    val (pathArtist, pathAlbum) = LocalTrackMatcher.artistAlbumFromRelativePath(relPath)
+                    val rawArtist = c.getString(2)
+                    val rawAlbum = c.getString(3)
+                    val artist = if (LocalTrackMatcher.norm(rawArtist).isNotEmpty()) rawArtist else pathArtist
+                    val album = if (LocalTrackMatcher.norm(rawAlbum).isNotEmpty()) rawAlbum else pathAlbum
                     val displayName = c.getString(4).orEmpty()
                     val dateAddedMs = c.getLong(5) * 1000L
                     val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
                     tracks += IndexedLocalTrack(uri, title, artist, album, displayName, dateAddedMs)
-                    if (displayName.isNotBlank()) seenNames += displayName.lowercase()
+                    if (displayName.isNotBlank()) {
+                        val normRel = relPath.orEmpty().replace('\\', '/').trim('/').lowercase()
+                        seenNames += "$normRel/${displayName.lowercase()}"
+                    }
                 }
             }
         }.onFailure { CadenceLog.e("local", "MediaStore scan failed", it) }
@@ -149,14 +195,16 @@ object LocalDownloadedMedia {
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Cadence")
             if (dir.isDirectory && dir.canRead()) {
                 dir.walkTopDown().maxDepth(4).filter { it.isFile && isAudioFile(it.name) }.forEach { f ->
-                    if (f.name.lowercase() in seenNames) return@forEach
-                    val parentAlbum = f.parentFile?.takeIf { it != dir }?.name
-                    val grandParentArtist = f.parentFile?.parentFile?.takeIf { it != dir }?.name
+                    val relParent = f.parentFile?.relativeToOrNull(dir)?.path?.replace('\\', '/').orEmpty()
+                    val fullRel = if (relParent.isNotEmpty()) "Music/Cadence/$relParent" else "Music/Cadence"
+                    val relKey = "${fullRel.lowercase()}/${f.name.lowercase()}"
+                    if (relKey in seenNames) return@forEach
+                    val (pathArtist, pathAlbum) = LocalTrackMatcher.artistAlbumFromRelativePath(fullRel)
                     tracks += IndexedLocalTrack(
                         uri = Uri.fromFile(f).toString(),
                         title = null,
-                        artist = grandParentArtist,
-                        album = parentAlbum,
+                        artist = pathArtist,
+                        album = pathAlbum,
                         displayName = f.name,
                         dateAddedMs = f.lastModified(),
                     )
@@ -165,7 +213,9 @@ object LocalDownloadedMedia {
         }.onFailure { CadenceLog.e("local", "Filesystem scan failed", it) }
 
         val byTitle = HashMap<String, MutableList<IndexedLocalTrack>>()
+        val byUri = HashMap<String, IndexedLocalTrack>(tracks.size * 2)
         for (t in tracks) {
+            byUri[t.uri] = t
             val k1 = LocalTrackMatcher.norm(t.title)
             if (k1.isNotEmpty()) byTitle.getOrPut(k1) { ArrayList() }.add(t)
             val k2 = LocalTrackMatcher.stemFromFileName(t.displayName)
@@ -177,19 +227,23 @@ object LocalDownloadedMedia {
         }
         indexed = tracks
         indexedByTitle = byTitle
+        indexedByUri = byUri
         lastScanMs = System.currentTimeMillis()
         resolvedCache.clear()
         CadenceLog.i("local", "indexed ${tracks.size} local files in Music/Cadence")
     }
 
+    private fun cacheKey(trackId: String, title: String, artist: String, album: String): String =
+        "$trackId|${LocalTrackMatcher.norm(title)}|${LocalTrackMatcher.norm(artist)}|${LocalTrackMatcher.norm(album)}"
+
     /** Fast in-memory check used by the queue prefetcher (no disk or ContentResolver I/O). */
     fun hasLocal(item: MediaItem): Boolean {
         val trackId = item.mediaId
         if (trackId.isBlank()) return false
-        if (resolvedCache.containsKey(trackId) || trackId in DownloadRegistry.downloaded.value) return true
         val title = item.mediaMetadata.title?.toString().orEmpty()
         val artist = item.mediaMetadata.artist?.toString().orEmpty()
         val album = item.mediaMetadata.albumTitle?.toString().orEmpty()
+        if (resolvedCache.containsKey(cacheKey(trackId, title, artist, album))) return true
         val titleKey = LocalTrackMatcher.norm(title)
         if (titleKey.isEmpty()) return false
         val bucket = indexedByTitle[titleKey] ?: return false
@@ -206,19 +260,27 @@ object LocalDownloadedMedia {
     ): Uri? {
         if (trackId.isBlank()) return null
         val appCtx = context.applicationContext
+        val key = cacheKey(trackId, title, artist, album)
 
         // Fast path: in-memory hit for tracks already matched this session.
-        resolvedCache[trackId]?.let { cached ->
+        resolvedCache[key]?.let { cached ->
             if (uriExists(appCtx, cached)) return toPlayableUri(cached)
-            resolvedCache.remove(trackId)
+            resolvedCache.remove(key)
         }
 
-        // 1. Tracks already known to DownloadRegistry (downloaded by this app or previously discovered).
+        // 1. Tracks recorded in DownloadRegistry — cross-checked against indexed metadata so a
+        // previously mis-attributed same-title record cannot play the wrong singer/album.
         if (trackId in DownloadRegistry.downloaded.value) {
             val regHit = runCatching { DownloadRegistry.existing(appCtx, trackId).firstOrNull()?.uri }.getOrNull()
             if (regHit != null && uriExists(appCtx, regHit)) {
-                resolvedCache[trackId] = regHit
-                return toPlayableUri(regHit)
+                val indexedMeta = indexedByUri[regHit]
+                val verified = indexedMeta == null ||
+                    LocalTrackMatcher.matches(title, artist, album, indexedMeta)
+                if (verified) {
+                    resolvedCache[key] = regHit
+                    return toPlayableUri(regHit)
+                }
+                CadenceLog.i("local", "ignoring mismatched registry hit for $trackId ($artist - $title) -> $regHit (${indexedMeta.artist} - ${indexedMeta.title})")
             }
         }
 
@@ -229,15 +291,7 @@ object LocalDownloadedMedia {
         val match = LocalTrackMatcher.findBest(title, artist, album, bucket) ?: return null
         if (!uriExists(appCtx, match.uri)) return null
 
-        resolvedCache[trackId] = match.uri
-        recordScope.launch {
-            runCatching {
-                DownloadRegistry.record(
-                    appCtx,
-                    DownloadRecord(trackId, "", match.uri, match.displayName, match.dateAddedMs),
-                )
-            }
-        }
+        resolvedCache[key] = match.uri
         return toPlayableUri(match.uri)
     }
 
