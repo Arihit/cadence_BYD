@@ -113,7 +113,7 @@ fun rememberPlaybackClock(isPlaying: Boolean, position: () -> Long): State<Long>
         clock.longValue = position()
         if (!isPlaying) return@LaunchedEffect
         val intervalMs = if (reduce) 250L else 100L
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 clock.longValue = position()
                 delay(intervalMs)

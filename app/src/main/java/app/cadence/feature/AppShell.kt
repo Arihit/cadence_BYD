@@ -362,12 +362,20 @@ fun AppShell(openPlayerRequest: Int, linkText: String? = null, linkRequest: Int 
                         .nestedScroll(sheetScroll)
                         .graphicsLayer {
                             val p = expand.value
-                            translationY = (1f - p) * heightPx
-                            val s = 0.9f + 0.1f * p
-                            scaleX = s; scaleY = s
-                            alpha = (p * 2.5f).coerceAtMost(1f)
-                            shape = RoundedCornerShape(((1f - p) * 4f).coerceIn(0f, 1f) * cornerPx)
-                            clip = true
+                            if (p >= 0.999f) {
+                                translationY = 0f
+                                scaleX = 1f
+                                scaleY = 1f
+                                alpha = 1f
+                                clip = false
+                            } else {
+                                translationY = (1f - p) * heightPx
+                                val s = 0.9f + 0.1f * p
+                                scaleX = s; scaleY = s
+                                alpha = (p * 2.5f).coerceAtMost(1f)
+                                shape = RoundedCornerShape(((1f - p) * 4f).coerceIn(0f, 1f) * cornerPx)
+                                clip = true
+                            }
                         },
                 )
             }

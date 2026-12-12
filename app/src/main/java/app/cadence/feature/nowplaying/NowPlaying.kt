@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -125,7 +126,7 @@ fun NowPlaying(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                         // No width cap: in landscape the artwork is bounded by the pane HEIGHT,
                         // so it fills its half instead of floating small in the middle.
                         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                            BigArtwork(info, state.isPlaying)
+                            BigArtwork(info, state.isPlaying, Modifier.sizeIn(maxWidth = 380.dp, maxHeight = 380.dp))
                         }
                         Column(
                             Modifier.weight(1f).fillMaxHeight(),
@@ -210,7 +211,8 @@ private fun OverflowMenu(info: TrackInfo, onCollapse: () -> Unit, tint: androidx
 /** Large cover that relaxes (shrinks) while paused and springs back when music resumes. */
 @Composable
 private fun BigArtwork(info: TrackInfo, isPlaying: Boolean, modifier: Modifier = Modifier) {
-    val scale by animateFloatAsState(if (isPlaying) 1f else 0.82f, spring(0.62f, Spring.StiffnessLow), label = "art")
+    val reduce = app.cadence.core.theme.LocalReduceMotion.current
+    val scale by animateFloatAsState(if (reduce || isPlaying) 1f else 0.82f, spring(0.62f, Spring.StiffnessLow), label = "art")
     val c = LocalContainer.current
     val settings by c.settings.state.collectAsStateWithLifecycle()
     // The neon takes the cover's own colours, read from its pixels as the desktop visualiser does. Until the
@@ -221,18 +223,20 @@ private fun BigArtwork(info: TrackInfo, isPlaying: Boolean, modifier: Modifier =
             .ifEmpty { listOf(androidx.compose.ui.graphics.Color.White) }.map { lerpToWhite(it, 0.35f) }
     }
     val neonColors = remember(coverPalette, fallbackNeon) { coverPalette?.colors() ?: fallbackNeon }
+    val showShadow = !reduce && !(settings.motionCovers && !info.album.motion.isNullOrBlank())
     Box(
         // The vertical padding is the room the neon's wave and halo have to grow into. At 12.dp it
         // was half the horizontal gutter, so the wave had space at the sides and was cut off flat
         // against the top and bottom edges. It matches the gutter now.
-        modifier.padding(horizontal = PlayerGutter, vertical = PlayerGutter).graphicsLayer { scaleX = scale; scaleY = scale }
+        modifier.padding(horizontal = PlayerGutter, vertical = PlayerGutter)
+            .let { if (scale != 1f) it.graphicsLayer { scaleX = scale; scaleY = scale } else it }
             .neonTube(settings.waveStyle == app.cadence.state.settings.WaveStyle.Neon, c.wave, isPlaying, neonColors, 28.dp),
     ) {
         CoverArt(
             info.album.id, info.album.colors, info.album.motion, animate = isPlaying,
             // No fillMaxWidth: it fixed minWidth==maxWidth and overrode CoverArt's aspectRatio(1f),
             // so on a short window the artwork overflowed over the title.
-            modifier = Modifier.shadow(if (isPlaying) 24.dp else 8.dp, RoundedCornerShape(28.dp)),
+            modifier = if (showShadow) Modifier.shadow(if (isPlaying) 24.dp else 8.dp, RoundedCornerShape(28.dp)) else Modifier,
             shape = RoundedCornerShape(28.dp),
             coverUrl = hiResCover(info.album.cover),
         )
@@ -260,7 +264,15 @@ private fun TitleRow(info: TrackInfo) {
     Row(Modifier.fillMaxWidth().padding(start = PlayerGutter, end = PlayerGutter - IconInset, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             val text = rememberPlayerTextColors()
-            Text(playerState.liveNowPlaying ?: info.track.title, style = MaterialTheme.typography.headlineSmall, color = text.title, maxLines = 1, modifier = Modifier.basicMarquee())
+            val reduce = app.cadence.core.theme.LocalReduceMotion.current
+            Text(
+                playerState.liveNowPlaying ?: info.track.title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = text.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (reduce) Modifier else Modifier.basicMarquee(),
+            )
             Text(
                 info.artist.name, style = MaterialTheme.typography.titleMedium, color = text.artist,
                 maxLines = 1, modifier = Modifier.clickable { nav.artist(info.artist.id) },

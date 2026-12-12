@@ -152,7 +152,7 @@ private fun SyncedLyrics(
     LaunchedEffect(isPlaying, settings.karaoke, lifecycle) {
         clock.longValue = position()
         if (!isPlaying) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (settings.karaoke) {
                 while (true) withFrameMillis { clock.longValue = position() }
             } else {

@@ -94,15 +94,14 @@ fun CoverArt(
 
 /**
  * Muted looping video on a TextureView (so the monochrome filter can apply to it). Fades in on first
- * frame, caps resolution/bitrate for car GPUs, and pauses synchronously on `ON_PAUSE` / detaches on
- * `ON_STOP` so pressing Home never competes with hardware video decoding.
+ * frame, caps resolution/bitrate for car GPUs, and pauses asynchronously on `ON_PAUSE` without
+ * blocking the main thread on `clearVideoSurface()` during Home transitions.
  */
 @Composable
 private fun VideoCover(uri: String, playing: Boolean, modifier: Modifier) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
-    var started by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     var ready by remember(uri) { mutableStateOf(false) }
     val player = remember(uri) {
         val loadControl = DefaultLoadControl.Builder()
@@ -113,8 +112,8 @@ private fun VideoCover(uri: String, playing: Boolean, modifier: Modifier) {
             .build()
             .apply {
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setMaxVideoSize(480, 480)
-                    .setMaxVideoBitrate(1_500_000)
+                    .setMaxVideoSize(360, 360)
+                    .setMaxVideoBitrate(1_000_000)
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                     .build()
@@ -128,19 +127,14 @@ private fun VideoCover(uri: String, playing: Boolean, modifier: Modifier) {
         val listener = object : Player.Listener { override fun onRenderedFirstFrame() { ready = true } }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> started = true
                 Lifecycle.Event.ON_RESUME -> resumed = true
-                Lifecycle.Event.ON_PAUSE -> {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     resumed = false
+                    // Non-blocking pause only: never call clearVideoSurface() or unmount PlayerSurface
+                    // on ON_STOP, which synchronously blocks the main thread on MediaCodec teardown
+                    // right in the middle of the Android Home exit transition.
                     player.playWhenReady = false
                     player.pause()
-                }
-                Lifecycle.Event.ON_STOP -> {
-                    resumed = false
-                    started = false
-                    player.playWhenReady = false
-                    player.pause()
-                    player.clearVideoSurface()
                 }
                 else -> Unit
             }
@@ -159,17 +153,15 @@ private fun VideoCover(uri: String, playing: Boolean, modifier: Modifier) {
         player.playWhenReady = shouldPlay
         if (!shouldPlay) player.pause()
     }
-    val alpha by animateFloatAsState(if (ready && started) 1f else 0f, tween(350), label = "video")
+    val alpha by animateFloatAsState(if (ready) 1f else 0f, tween(300), label = "video")
     val mono = LocalMonochrome.current
-    if (started) {
-        PlayerSurface(
-            player = player,
-            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-            modifier = modifier
-                .graphicsLayer { this.alpha = alpha }
-                .monochrome(mono),
-        )
-    }
+    PlayerSurface(
+        player = player,
+        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+        modifier = modifier
+            .graphicsLayer { this.alpha = alpha }
+            .monochrome(mono),
+    )
 }
 
 /** The grayscale `RenderEffect`; null before Android 12, where [monochrome] desaturates instead. */
