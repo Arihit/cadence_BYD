@@ -40,6 +40,21 @@ class AccountLibraryMappingTest {
     fun ratingsPathRoutesLibrarySongsSeparatelyFromCatalogSongs() {
         assertEquals("ratings/songs/653818297", AmpEngine.ratingsPath("653818297"))
         assertEquals("ratings/library-songs/i.PLAY", AmpEngine.ratingsPath("i.PLAY"))
+        assertEquals("favorites?ids%5Bsongs%5D=653818297", AmpEngine.favoritesPostPath("653818297"))
+        assertEquals("favorites?ids%5Blibrary-songs%5D=i.PLAY", AmpEngine.favoritesPostPath("i.PLAY"))
+    }
+
+    @Test
+    fun favouritesPlaylistIdHandlesMultipleReadOnlyPlaylists() {
+        val data = org.json.JSONArray(
+            """
+            [
+              {"id":"p.replay","type":"library-playlists","attributes":{"name":"Replay 2026","canEdit":false,"canDelete":false}},
+              {"id":"p.favs","type":"library-playlists","attributes":{"name":"喜爱的歌曲","canEdit":false,"canDelete":false}}
+            ]
+            """.trimIndent(),
+        )
+        assertEquals("lp:p.favs", Mapping.favouritesPlaylistId(data))
     }
 
     @Test

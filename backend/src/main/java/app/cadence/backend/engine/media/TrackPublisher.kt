@@ -184,6 +184,14 @@ internal object TrackPublisher {
      * reclaimed by MediaProvider, which previously left an empty
      * `Music/Cadence` behind and silently lost the track.
      */
+    private fun audioMimeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+        "mp3" -> "audio/mpeg"
+        "flac" -> "audio/flac"
+        "wav" -> "audio/wav"
+        "aac" -> "audio/aac"
+        else -> "audio/mp4"
+    }
+
     private fun publishToMusic(
         context: Context,
         source: File,
@@ -194,7 +202,7 @@ internal object TrackPublisher {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, name)
-            put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
+            put(MediaStore.Audio.Media.MIME_TYPE, audioMimeFor(name))
             put(MediaStore.Audio.Media.RELATIVE_PATH, relativeDir)
             put(MediaStore.Audio.Media.IS_MUSIC, 1)
             put(MediaStore.Audio.Media.IS_PENDING, 1)
@@ -245,7 +253,7 @@ internal object TrackPublisher {
             dir = dir.findFile(part) ?: dir.createDirectory(part) ?: return null
         }
         dir.findFile(name)?.delete()
-        val doc = dir.createFile("audio/mp4", name) ?: return null
+        val doc = dir.createFile(audioMimeFor(name), name) ?: return null
         context.contentResolver.openOutputStream(doc.uri, "wt")?.use { out ->
             source.inputStream().use { it.copyTo(out) }
         } ?: return null

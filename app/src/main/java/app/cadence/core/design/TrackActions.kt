@@ -111,6 +111,8 @@ fun TrackActionsSheet(
     var showVariants by remember { mutableStateOf(false) }
     val hasLyrics by produceState(false, info.id) { value = c.repository.lyrics(info) !is Lyrics.None }
 
+    val revision by c.repository.revision.collectAsStateWithLifecycle()
+    @Suppress("UNUSED_EXPRESSION") revision
     val accountLibrary = c.repository.accountLibrary.trackIds
     val inLibrary = lib.inLibrary(info.id, accountLibrary)
     val accountFavorites = c.repository.favoriteTrackIds

@@ -33,6 +33,9 @@ class DownloadQualityPathsTest {
     }
 
     @Test fun theStagedQualityIsRecordedOnEveryPath() {
-        assertEquals("the streaming, two-phase and m4p paths each set it", 3, Regex("""quality = (resolved\.plan\?\.spec\.orEmpty\(\)|plan\.spec|"aac:256")""").findAll(downloader).count())
+        assertTrue(
+            "the streaming, two-phase, m4p and library paths each set it",
+            Regex("""quality = (resolved\.plan\?\.spec\.orEmpty\(\)|plan\.spec|"aac:256")""").findAll(downloader).count() >= 4,
+        )
     }
 }

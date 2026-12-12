@@ -73,6 +73,12 @@ class AmpEngine(private val cfg: AmpConfig) {
         /** Subscriber-scoped ratings path for a song (relative to [ME_BASE]). */
         internal fun ratingsPath(trackId: String) =
             if (trackId.all(Char::isDigit)) "ratings/songs/$trackId" else "ratings/library-songs/$trackId"
+
+        /** Modern Apple Music favorites endpoint path (`POST /v1/me/favorites?ids[...]=id`). */
+        internal fun favoritesPostPath(trackId: String): String {
+            val kind = if (trackId.all(Char::isDigit)) "songs" else "library-songs"
+            return "favorites?ids%5B$kind%5D=$trackId"
+        }
         /** Authoritative storefront most recently resolved from `/v1/me/storefront`. */
         @Volatile internal var latestStorefront: String? = null
 
@@ -265,16 +271,31 @@ class AmpEngine(private val cfg: AmpConfig) {
      */
     suspend fun rateSong(trackId: String, value: Int?): Boolean = withContext(Dispatchers.IO) {
         if (mediaToken.isBlank()) return@withContext false
-        val url = ME_BASE + ratingsPath(trackId)
+        val path = ratingsPath(trackId)
+        val url = ME_BASE + path
         val sentIn = gate.acquire()
         val reply = runCatching {
             if (value == null) Http.send(url, "DELETE", null, headers("application/json"))
             else Http.send(url, "PUT", ratingBody(value), headers("application/json"))
-        }.onFailure { CadenceLog.i("amp", "FAILED rate $trackId: ${it.javaClass.simpleName}: ${it.message}") }
+        }.onFailure { CadenceLog.i("amp", "FAILED rate $path: ${it.javaClass.simpleName}: ${it.message}") }
             .getOrNull()
         gate.succeeded(sentIn)
-        val ok = reply != null && reply.code in 200..299
-        CadenceLog.i("amp", "${if (value == null) "DELETE" else "PUT"} ratings/songs/$trackId -> ${reply?.code}")
+        var ok = reply != null && reply.code in 200..299
+        CadenceLog.i("amp", "${if (value == null) "DELETE" else "PUT"} $path -> ${reply?.code}")
+        // Apple Music (iOS 17.2+) populates "Favorite Songs" via `/v1/me/favorites` in addition to
+        // legacy `/v1/me/ratings`. Always sync library-songs (and any failed PUT) to `/v1/me/favorites`.
+        if (value == 1 && (!ok || !trackId.all(Char::isDigit))) {
+            val favPath = favoritesPostPath(trackId)
+            val favSentIn = gate.acquire()
+            val favReply = runCatching {
+                Http.send(ME_BASE + favPath, "POST", "", headers("application/json"))
+            }.onFailure { CadenceLog.i("amp", "FAILED POST $favPath: ${it.javaClass.simpleName}: ${it.message}") }
+                .getOrNull()
+            gate.succeeded(favSentIn)
+            val favOk = favReply != null && favReply.code in 200..299
+            CadenceLog.i("amp", "POST $favPath -> ${favReply?.code}")
+            ok = ok || favOk
+        }
         ok
     }
 
@@ -538,12 +559,33 @@ object Mapping {
      * to the library is also not editable but can be removed, so `canEdit` alone is not enough.
      * When the marker matches more than one playlist nothing is guessed.
      */
+    private val favoritePlaylistNames = setOf(
+        "favorite songs",
+        "favourite songs",
+        "喜爱的歌曲",
+        "最爱歌曲",
+        "喜歡的歌曲",
+        "お気に入りの曲",
+    )
+
     fun favouritesPlaylistId(data: org.json.JSONArray): String? {
-        val candidates = (0 until data.length()).mapNotNull(data::optJSONObject).filter { json ->
+        val rows = (0 until data.length()).mapNotNull(data::optJSONObject)
+        val candidates = rows.filter { json ->
             val attrs = json.optJSONObject("attributes") ?: return@filter false
             attrs.has("canEdit") && attrs.has("canDelete") && !attrs.optBoolean("canEdit", true) && !attrs.optBoolean("canDelete", true)
         }
-        return candidates.singleOrNull()?.let(::libraryPlaylist)?.id
+        val picked = candidates.singleOrNull()
+            ?: candidates.firstOrNull { json ->
+                val attrs = json.optJSONObject("attributes") ?: return@firstOrNull false
+                attrs.optBoolean("isFavorites", false) ||
+                    attrs.optString("name").trim().lowercase() in favoritePlaylistNames
+            }
+            ?: rows.firstOrNull { json ->
+                val attrs = json.optJSONObject("attributes") ?: return@firstOrNull false
+                !attrs.optBoolean("canEdit", true) &&
+                    attrs.optString("name").trim().lowercase() in favoritePlaylistNames
+            }
+        return picked?.let(::libraryPlaylist)?.id
     }
 
     fun libraryPlaylist(json: JSONObject): Playlist? {

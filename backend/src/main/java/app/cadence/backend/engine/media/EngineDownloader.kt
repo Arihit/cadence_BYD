@@ -17,6 +17,7 @@ import app.cadence.backend.engine.stream.NativeSegmentSource
 import app.cadence.backend.engine.stream.StreamCache
 import app.cadence.backend.engine.stream.StreamPlayback
 import app.cadence.backend.engine.stream.StreamResolver
+import app.cadence.backend.engine.stream.WebPlayback
 import app.cadence.backend.real.SessionStore as AccountStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -158,6 +159,9 @@ object EngineDownloader {
         /** Non-fragmented `.m4p` download + its `SVSampleDecryptor` context; null for HLS paths. */
         internal val m4pFile: File? = null,
         internal val m4pCtx: Long = 0L,
+        /** Clear direct file downloaded for an uploaded iCloud library track (`i.xxxx`). */
+        internal val directFile: File? = null,
+        internal val directExt: String = "m4a",
         /** The rendition this download is (`alac:24:96000`, `aac:128`, `atmos:768`, `spatial`), "" when unknown. */
         internal val quality: String = "",
         /** Formatted lyrics for sidecar file export when `settings.lyricsSaveFile` is enabled. */
@@ -167,6 +171,7 @@ object EngineDownloader {
         fun discard() {
             clearPackage?.let { runCatching { it.delete() } }
             m4pFile?.let { runCatching { it.delete() } }
+            directFile?.let { runCatching { it.delete() } }
             if (m4pCtx != 0L) runCatching { NativeWrapper.releaseM4pContext(m4pCtx) }
             runCatching { android.net.Uri.parse(saved).path?.let { java.io.File(it).delete() } }
         }
@@ -283,6 +288,9 @@ object EngineDownloader {
         // The quality picked for THIS download, if any, replaces the default for everything below (naming, cache, resolving).
         val prefs = defaults.forQuality(item.quality)
         if (item.quality != null) AppLog.log("QUALITY", "track=${item.trackId} picked ${prefs.downloadVariant()} (default would be ${defaults.downloadVariant()})")
+        if (WebPlayback.isLibraryTrackId(item.trackId)) {
+            return stageLibraryTrack(context, item, prefs, onState)
+        }
         if (prefs.streamingDownload) {
             // Per-segment download (fetch + decrypt each segment as it arrives, reusing anything
             // playback already decrypted). Any failure falls back to the proven two-phase path;
@@ -477,6 +485,7 @@ object EngineDownloader {
         onState: (DownloadState) -> Unit = {},
     ): String {
         val uri = when {
+            staged.directFile != null -> finishDirect(context, staged, staged.directFile, onState)
             staged.clearPackage != null -> finishStreaming(context, staged, staged.clearPackage, onState)
             staged.m4pFile != null -> finishM4p(context, staged, staged.m4pFile, onState)
             else -> finishTwoPhase(context, staged, onState)
@@ -510,6 +519,211 @@ object EngineDownloader {
             AppLog.log("QUALITY", "downloaded track=${staged.item.trackId} as ${staged.quality.ifBlank { "unknown quality" }} -> $uri")
         }.onFailure { AppLog.error("QUALITY", "could not record the download", it) }
         return uri
+    }
+
+    /**
+     * Stages an uploaded iCloud Music Library track (`i.xxxx`) via Apple's `webPlayback` endpoint.
+     * Supports direct unencrypted audio files (`.m4a`/`.mp3`/etc.) as well as clear HLS playlists.
+     */
+    private suspend fun stageLibraryTrack(
+        context: Context,
+        item: DownloadEngine.DownloadItem,
+        prefs: DownloadPreferences,
+        onState: (DownloadState) -> Unit = {},
+    ): Staged = withContext(Dispatchers.IO) {
+        onState(DownloadState(running = true, phase = "downloading", progress = 0f, message = "Resolving"))
+        when (val resolved = WebPlayback.resolveStream(context, item.trackId)) {
+            is WebPlayback.ResolvedStream.Direct -> {
+                val ext = detectAudioExt(resolved.url)
+                val codec = if (ext == "mp3" || ext == "flac" || ext == "wav") ext else "aac"
+                val setup = prepareJob(
+                    item.copy(hasLyrics = false),
+                    prefs,
+                    hls = "",
+                    codec = codec,
+                    bitDepth = 16,
+                    sampleRate = 44100,
+                )
+                val outFile = File(context.cacheDir, "cadence_lib_${item.trackId}_${System.nanoTime()}.$ext")
+                try {
+                    coroutineScope {
+                        val tagsJob = async(Dispatchers.IO) {
+                            DrmService.prepareTags(setup.settings, null, setup.track, setup.album, prefs.albumDate)
+                        }
+                        downloadHttpFile(resolved.url, outFile) { frac ->
+                            onState(DownloadState(running = true, phase = "downloading", progress = frac, message = "Downloading"))
+                        }
+                        val tags = tagsJob.await()
+                        AppLog.log("Cadence", "staged library direct track=${item.trackId} ext=$ext bytes=${outFile.length()}")
+                        Staged(
+                            item = item,
+                            track = setup.track,
+                            album = setup.album,
+                            settings = setup.settings,
+                            dateStyle = prefs.albumDate,
+                            saved = outFile.absolutePath,
+                            tags = tags,
+                            kds = LongArray(0),
+                            relativeDir = setup.relativeDir,
+                            folder = setup.folder,
+                            fileName = setup.fileName,
+                            directFile = outFile,
+                            directExt = ext,
+                            quality = "$codec:256",
+                        )
+                    }
+                } catch (t: Throwable) {
+                    outFile.delete()
+                    throw t
+                }
+            }
+            is WebPlayback.ResolvedStream.Hls -> {
+                if (resolved.encrypted) {
+                    throw IOException("Widevine-encrypted library track cannot be downloaded offline")
+                }
+                val setup = prepareJob(
+                    item.copy(hasLyrics = false),
+                    prefs,
+                    hls = "",
+                    codec = "aac",
+                    bitDepth = 16,
+                    sampleRate = 44100,
+                )
+                val media = HlsMediaParser.parse(String(resolved.playlistBytes, Charsets.UTF_8), "https://music.apple.com/")
+                val clearPackage = File(context.cacheDir, "cadence_lib_hls_${System.nanoTime()}.mp4")
+                try {
+                    coroutineScope {
+                        val tagsJob = async(Dispatchers.IO) {
+                            DrmService.prepareTags(setup.settings, null, setup.track, setup.album, prefs.albumDate)
+                        }
+                        clearPackage.outputStream().use { out ->
+                            if (media.initUrl.isNotBlank()) {
+                                val initBytes = fetchRangeBytes(media.initUrl, media.initOffset, media.initLength)
+                                out.write(initBytes)
+                            }
+                            val total = media.segments.size.coerceAtLeast(1)
+                            media.segments.forEachIndexed { idx, seg ->
+                                val segBytes = fetchRangeBytes(seg.url, seg.offset, seg.length)
+                                out.write(segBytes)
+                                onState(
+                                    DownloadState(
+                                        running = true,
+                                        phase = "downloading",
+                                        progress = (idx + 1).toFloat() / total,
+                                        message = "Downloading",
+                                    ),
+                                )
+                            }
+                        }
+                        val tags = tagsJob.await()
+                        AppLog.log("Cadence", "staged library clear HLS track=${item.trackId} bytes=${clearPackage.length()}")
+                        Staged(
+                            item = item,
+                            track = setup.track,
+                            album = setup.album,
+                            settings = setup.settings,
+                            dateStyle = prefs.albumDate,
+                            saved = "",
+                            tags = tags,
+                            kds = LongArray(0),
+                            relativeDir = setup.relativeDir,
+                            folder = setup.folder,
+                            fileName = setup.fileName,
+                            clearPackage = clearPackage,
+                            quality = "aac:256",
+                        )
+                    }
+                } catch (t: Throwable) {
+                    clearPackage.delete()
+                    throw t
+                }
+            }
+        }
+    }
+
+    private fun detectAudioExt(url: String): String {
+        val path = runCatching { java.net.URL(url).path.lowercase() }.getOrDefault(url.lowercase())
+        return when {
+            path.endsWith(".mp3") -> "mp3"
+            path.endsWith(".flac") -> "flac"
+            path.endsWith(".wav") -> "wav"
+            path.endsWith(".aac") -> "aac"
+            else -> "m4a"
+        }
+    }
+
+    private fun downloadHttpFile(url: String, outFile: File, onProgress: (Float) -> Unit) {
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            WebPlayback.WEB_HEADERS.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("Library track download failed: HTTP $code")
+            val total = conn.contentLengthLong
+            conn.inputStream.use { input ->
+                outFile.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var done = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        onProgress(if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f)
+                    }
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchRangeBytes(url: String, offset: Long?, length: Long?): ByteArray {
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            WebPlayback.WEB_HEADERS.forEach { (k, v) -> setRequestProperty(k, v) }
+            if (offset != null && length != null && length > 0L) {
+                setRequestProperty("Range", "bytes=$offset-${offset + length - 1}")
+            }
+        }
+        return try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("Segment download failed: HTTP $code")
+            conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun finishDirect(
+        context: Context,
+        staged: Staged,
+        directFile: File,
+        onState: (DownloadState) -> Unit = {},
+    ): String = withContext(Dispatchers.IO) {
+        try {
+            onState(DownloadState(running = true, phase = "decrypting", progress = 0.5f, message = "Saving"))
+            val ext = staged.directExt.ifBlank { "m4a" }
+            val outName = if (staged.fileName.endsWith(".$ext", ignoreCase = true)) staged.fileName else "${staged.fileName}.$ext"
+            val out = TrackPublisher.publish(
+                context = context,
+                source = directFile,
+                outName = outName,
+                relativeDir = staged.relativeDir,
+                folder = staged.folder,
+                treeUri = staged.settings.saveTreeUri,
+            )
+            AppLog.log("Cadence", "library direct download published=$out")
+            onState(DownloadState(running = false, done = true, phase = "done", progress = 1f, message = out))
+            out
+        } finally {
+            directFile.delete()
+        }
     }
 
     private suspend fun stageM4p(

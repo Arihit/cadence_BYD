@@ -482,6 +482,8 @@ fun PlaylistScreen(id: String) {
     val repo = c.repository
     val nav = LocalNavigator.current
     val lib by c.library.state.collectAsStateWithLifecycle()
+    val revision by repo.revision.collectAsStateWithLifecycle()
+    @Suppress("UNUSED_EXPRESSION") revision
     val playlist = lib.playlists.firstOrNull { it.id == id } ?: repo.playlist(id) ?: return
     // User/library playlists render their ids reactively; a networked recommendation playlist
     // starts empty and its tracklist is fetched once on open.
@@ -490,8 +492,12 @@ fun PlaylistScreen(id: String) {
     LaunchedEffect(id) {
         if (!playlist.userCreated) loaded = repo.preparePlaylist(id, forceRefresh = true)
     }
-    val tracks = if (derived.isNotEmpty()) derived else loaded.orEmpty()
     val own = playlist.userCreated
+    val tracks = when {
+        own -> derived
+        derived.isNotEmpty() && loaded == null -> derived
+        else -> loaded ?: derived
+    }
     val playlistSubtitle = if (own) stringResource(R.string.detail_your_playlist) else playlist.curator.ifBlank { stringResource(R.string.detail_curated) }
     val playlistMeta = "${plural(tracks.size, "song")} · ${if (tracks.isEmpty()) 0 else totalMinutes(tracks)} min"
     val ctx = androidx.compose.ui.platform.LocalContext.current

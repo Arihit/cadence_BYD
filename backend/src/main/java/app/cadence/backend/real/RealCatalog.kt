@@ -609,6 +609,21 @@ class RealCatalog(
         synchronized(favLock) {
             favoriteIds = if (favorite) favoriteIds + trackId else favoriteIds - trackId
         }
+        val favPid = favoritesPlaylistId
+        if (favPid != null) {
+            accountPlaylists = accountPlaylists.map { p ->
+                if (p.id == favPid) {
+                    val updated = if (favorite) {
+                        if (trackId in p.trackIds) p.trackIds else listOf(trackId) + p.trackIds
+                    } else {
+                        p.trackIds.filterNot { it == trackId }
+                    }
+                    p.copy(trackIds = updated)
+                } else {
+                    p
+                }
+            }
+        }
         changed()
         val ok = engine.rateSong(trackId, if (favorite) 1 else null)
         if (ok) {
