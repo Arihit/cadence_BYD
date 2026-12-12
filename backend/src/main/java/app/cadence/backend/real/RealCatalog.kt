@@ -291,13 +291,18 @@ class RealCatalog(
 
     private val lyricsCache = java.util.concurrent.ConcurrentHashMap<String, Lyrics>()
 
-    override suspend fun rawTtml(trackId: String): String? =
-        engine.lyrics(trackId) ?: app.cadence.backend.lyrics.AmllLyrics.fetchTtml(trackId)
+    override suspend fun rawTtml(trackId: String): String? {
+        if (!trackId.all(Char::isDigit)) return null
+        return engine.lyrics(trackId) ?: app.cadence.backend.lyrics.AmllLyrics.fetchTtml(trackId)
+    }
 
-    override suspend fun audioAnalysis(trackId: String): JSONObject? =
-        engine.audioAnalysis(trackId)
+    override suspend fun audioAnalysis(trackId: String): JSONObject? {
+        if (!trackId.all(Char::isDigit)) return null
+        return engine.audioAnalysis(trackId)
+    }
 
     override suspend fun lyrics(track: TrackInfo): Lyrics {
+        if (!track.id.all(Char::isDigit)) return Lyrics.None
         lyricsCache[track.id]?.let { return it }
         val ttml = engine.lyrics(track.id) ?: app.cadence.backend.lyrics.AmllLyrics.fetchTtml(track.id)
         if (ttml.isNullOrBlank()) {
@@ -680,23 +685,23 @@ class RealCatalog(
     override val accountLibrary: AccountLibrary get() = account
 
     /**
-     * Reads the Apple account's library (songs, albums, artists) through their catalogue
-     * counterparts, which is what can be played. Each kind is published as soon as it is read,
-     * so Library fills in while the rest loads. A kind that fails to load keeps what the cache
-     * restored instead of emptying the screen.
+     * Reads the Apple account's library (albums, songs, artists), preferring catalogue
+     * counterparts and falling back to library items for user-uploaded iCloud tracks without a
+     * `catalogId`. Albums load before songs so uploaded songs attach to their `l.xxxx` library
+     * albums instead of creating duplicate synthetic albums.
      */
     suspend fun loadAccountLibrary() {
-        libraryIds("songs", account.trackIds.isEmpty()) { (songHit(it, 0) as? SearchHit.SongHit)?.track?.id }
-            ?.let { account = account.copy(trackIds = it); changed() }
         libraryIds("albums", account.albumIds.isEmpty()) { (albumHit(it, 0) as? SearchHit.AlbumHit)?.album?.id }
             ?.let { account = account.copy(albumIds = it); changed() }
+        libraryIds("songs", account.trackIds.isEmpty()) { (songHit(it, 0) as? SearchHit.SongHit)?.track?.id }
+            ?.let { account = account.copy(trackIds = it); changed() }
         libraryIds("artists", account.artistIds.isEmpty()) { (artistHit(it, 0) as? SearchHit.ArtistHit)?.artist?.id }
             ?.let { account = account.copy(artistIds = it); changed() }
         CadenceLog.i("library", "account songs=${account.trackIds.size} albums=${account.albumIds.size} artists=${account.artistIds.size}")
     }
 
     /**
-     * Catalogue ids of one kind of the account library, page by page. Null when a page fails and
+     * Item ids of one kind of the account library, page by page. Null when a page fails and
      * there is something to keep; with nothing to keep, whatever was read is better than nothing.
      */
     private suspend fun libraryIds(kind: String, nothingToKeep: Boolean, map: (JSONObject) -> String?): Set<String>? {
@@ -706,7 +711,7 @@ class RealCatalog(
             val page = engine.libraryPage(kind, offset)
                 ?: return if (nothingToKeep) ids.takeIf { it.isNotEmpty() } else null
             val rows = page.optJSONArray("data")?.length() ?: 0
-            Mapping.catalogCounterparts(page).forEach { json -> map(json)?.let(ids::add) }
+            Mapping.libraryItems(page).forEach { json -> map(json)?.let(ids::add) }
             if (rows == 0 || !page.has("next")) break
             offset += rows
         }
@@ -769,6 +774,7 @@ class RealCatalog(
                 val item = data.optJSONObject(i) ?: continue
                 val catalog = item.optJSONObject("relationships")?.optJSONObject("catalog")
                     ?.optJSONArray("data")?.optJSONObject(0)
+                    ?.takeIf { it.optJSONObject("attributes") != null }
                 if (catalog != null) {
                     (songHit(catalog, 0) as? SearchHit.SongHit)?.let { ids += it.track.id }
                 } else {
@@ -777,6 +783,10 @@ class RealCatalog(
                     if (catId != null) {
                         unresolvedCatalogIds += catId
                         ids += catId
+                    } else if (item.optString("type") == "library-songs" &&
+                        item.optJSONObject("attributes")?.optJSONObject("playParams") != null
+                    ) {
+                        (songHit(item, 0) as? SearchHit.SongHit)?.let { ids += it.track.id }
                     }
                 }
             }
@@ -864,7 +874,7 @@ class RealCatalog(
         val match = (0 until related.length()).mapNotNull(related::optJSONObject)
             .firstOrNull { it.optJSONObject("attributes")?.optString("name").equals(name, ignoreCase = true) }
             ?: related.optJSONObject(0)?.takeIf { related.length() == 1 }
-        val catalogId = match?.optString("id")?.takeIf { it.isNotBlank() } ?: return legacyId
+        val catalogId = match?.optString("id")?.takeIf { it.isNotBlank() && it.all(Char::isDigit) } ?: return legacyId
         return displayIdFor(catalogId, name)
     }
 
@@ -928,7 +938,8 @@ class RealCatalog(
     private fun artistHit(json: JSONObject, score: Int): SearchHit? {
         val found = Mapping.artist(json) ?: return null
         // The artist's own display id: the plain name if it owns it, else the qualified id.
-        val catalogId = json.optString("id").takeIf { it.isNotBlank() }
+        // Only numeric catalogue ids are bound; library-artists (`r.xxxx`) stay name-based.
+        val catalogId = json.optString("id").takeIf { it.isNotBlank() && it.all(Char::isDigit) }
         val displayId = if (catalogId != null) displayIdFor(catalogId, found.name) else found.id
         val candidate = if (displayId == found.id) found else found.copy(id = displayId)
         // A list entry carries no biography; keep the one a detail load already stored.
@@ -952,11 +963,28 @@ class RealCatalog(
         val artistId = resolveArtistId(ArtistIds.base(attrs.optString("artistName")), json)
         placeholderArtist(artistId)
         // The song's own album: the included relationship when present, else the id in its URL
-        // (`.../album/<slug>/<albumId>?i=<songId>`). Never an id derived from the album's name.
+        // (`.../album/<slug>/<albumId>?i=<songId>`). For uploaded iCloud library songs without
+        // a catalogue counterpart, match an already-loaded `l.xxxx` library album or synthesise
+        // a deterministic local album id so the track still appears and plays.
         val related = json.optJSONObject("relationships")?.optJSONObject("albums")?.optJSONArray("data")?.optJSONObject(0)
+        val isLibrarySong = json.optString("type") == "library-songs" || json.optString("id").startsWith("i.")
         val albumId = related?.optString("id")?.takeIf { it.isNotBlank() }
             ?: albumIdInUrl.find(attrs.optString("url"))?.groupValues?.get(1)
-            ?: return null
+            ?: if (isLibrarySong) {
+                val albumName = attrs.optString("albumName").trim()
+                val existingLibraryAlbum = if (albumName.isNotBlank()) {
+                    albumMap.values.firstOrNull {
+                        it.id.startsWith("l.") &&
+                            it.title.equals(albumName, ignoreCase = true) &&
+                            (it.artistId == artistId || ArtistIds.nameOf(it.artistId).equals(ArtistIds.nameOf(artistId), ignoreCase = true))
+                    }?.id
+                } else {
+                    null
+                }
+                existingLibraryAlbum ?: "la:$artistId:${albumName.ifBlank { json.optString("id") }}"
+            } else {
+                return null
+            }
         val album = albumMap[albumId]
             ?: related?.let(Mapping::album)
             ?: Mapping.albumFromSong(json, albumId, artistId)
@@ -1107,12 +1135,33 @@ class RealCatalog(
     }
 
     suspend fun loadAlbumTracks(albumId: String) {
-        val root = engine.albumTracks(albumId) ?: return
+        if (albumId.startsWith("la:") || albumId.startsWith("plalb:")) {
+            loadedAlbums += albumId
+            return
+        }
+        val isLibraryAlbum = albumId.startsWith("l.")
+        val root = when {
+            isLibraryAlbum -> engine.libraryAlbumTracks(albumId)
+            albumId.all(Char::isDigit) -> engine.albumTracks(albumId)
+            else -> {
+                loadedAlbums += albumId
+                return
+            }
+        } ?: return
         val data = root.optJSONArray("data") ?: return
         // Marked only once the tracklist arrived, so a failed fetch is retried on the next open.
         loadedAlbums += albumId
         for (i in 0 until data.length()) {
-            val json = data.optJSONObject(i) ?: continue
+            val raw = data.optJSONObject(i) ?: continue
+            val json = if (isLibraryAlbum) {
+                raw.optJSONObject("relationships")?.optJSONObject("catalog")
+                    ?.optJSONArray("data")?.optJSONObject(0)
+                    ?.takeIf { it.optJSONObject("attributes") != null }
+                    ?: raw.takeIf { it.optJSONObject("attributes")?.optJSONObject("playParams") != null }
+                    ?: continue
+            } else {
+                raw
+            }
             val parsed = Mapping.track(json, albumId) ?: continue
             val t = resolveArtistId(parsed.artistId, json).let { id -> if (id == parsed.artistId) parsed else parsed.copy(artistId = id) }
             val album = albumMap[albumId] ?: Album(

@@ -1,5 +1,6 @@
 package app.cadence.backend.engine.stream
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -8,6 +9,61 @@ import java.net.URL
 import java.util.Base64
 
 class WebPlaybackTest {
+
+    @Test
+    fun libraryTrackUsesUniversalLibraryIdAndIsLibraryFlag() {
+        assertTrue(WebPlayback.isLibraryTrackId("i.AbCdEf123"))
+        assertFalse(WebPlayback.isLibraryTrackId("653818297"))
+
+        val libReq = JSONObject(WebPlayback.playbackRequestBody("i.AbCdEf123"))
+        assertEquals("i.AbCdEf123", libReq.getString("universalLibraryId"))
+        assertFalse(libReq.has("salableAdamId"))
+
+        val catReq = JSONObject(WebPlayback.playbackRequestBody("653818297"))
+        assertEquals("653818297", catReq.getString("salableAdamId"))
+        assertFalse(catReq.has("universalLibraryId"))
+
+        val libLic = JSONObject(WebPlayback.licenseRequestBody("i.AbCdEf123", "data:;base64,AA==", "Y2hhbA=="))
+        assertTrue(libLic.getBoolean("isLibrary"))
+        assertEquals("i.AbCdEf123", libLic.getString("adamId"))
+
+        val catLic = JSONObject(WebPlayback.licenseRequestBody("653818297", "data:;base64,AA==", "Y2hhbA=="))
+        assertFalse(catLic.getBoolean("isLibrary"))
+        assertEquals("653818297", catLic.getString("adamId"))
+    }
+
+    @Test
+    fun selectAssetPrefers28Ctrp256ThenAnyHlsAsset() {
+        val song = JSONObject(
+            """
+            {
+              "hls-key-server-url": "https://license.apple.com/song",
+              "assets": [
+                {"flavor": "28:prog", "URL": "https://cdn.apple.com/track.m4a"},
+                {"flavor": "28:ctrp64", "URL": "https://cdn.apple.com/64.m3u8"},
+                {"flavor": "28:ctrp256", "URL": "https://cdn.apple.com/256.m3u8"}
+              ]
+            }
+            """.trimIndent()
+        )
+        val picked = WebPlayback.selectAsset(song)!!
+        assertEquals("https://cdn.apple.com/256.m3u8", picked.url)
+        assertEquals("https://license.apple.com/song", picked.licenseUrl)
+
+        val fallbackSong = JSONObject(
+            """
+            {
+              "assets": [
+                {"flavor": "28:prog", "URL": "https://cdn.apple.com/track.m4a"},
+                {"flavor": "32:ctrp128", "URL": "https://cdn.apple.com/128.m3u8", "license-url": "https://license.apple.com/asset"}
+              ]
+            }
+            """.trimIndent()
+        )
+        val pickedFallback = WebPlayback.selectAsset(fallbackSong)!!
+        assertEquals("https://cdn.apple.com/128.m3u8", pickedFallback.url)
+        assertEquals("https://license.apple.com/asset", pickedFallback.licenseUrl)
+    }
 
     @Test
     fun absolutizeRewritesIsoKeyToWidevineCencAndResolvesRelativeUris() {

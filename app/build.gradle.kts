@@ -16,8 +16,8 @@ android {
         applicationId = "app.cadence.byd"
         minSdk = 29
         targetSdk = 37
-        versionCode = providers.gradleProperty("cadence.versionCode").orNull?.toInt() ?: 17
-        versionName = providers.gradleProperty("cadence.versionName").orNull ?: "0.2.2-dev.1"
+        versionCode = providers.gradleProperty("cadence.versionCode").orNull?.toInt() ?: 107
+        versionName = providers.gradleProperty("cadence.versionName").orNull ?: "0.2.17"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["extractNativeLibs"] = compressLibs.toString()
         // The native engine only exists for arm64; without this the FFmpeg decoder would also

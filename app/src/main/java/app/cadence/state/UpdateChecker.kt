@@ -301,7 +301,7 @@ class UpdateChecker(
     }
 
     companion object {
-        private const val RELEASES_API = "https://api.github.com/repos/dstdoll/cadence/releases"
+        private const val RELEASES_API = "https://api.github.com/repos/Arihit/cadence_BYD/releases"
         private const val AUTO_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
 
         internal fun evaluateReleasePayload(

@@ -27,6 +27,12 @@ object WebPlayback {
 
     private data class KeyMeta(val keyUri: String, val licenseUrl: String)
 
+    internal data class SelectedAsset(
+        val url: String,
+        val flavor: String,
+        val licenseUrl: String,
+    )
+
     private val keyMetaByTrack = object : LinkedHashMap<String, KeyMeta>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, KeyMeta>): Boolean =
             size > MAX_KEY_CACHE
@@ -37,31 +43,69 @@ object WebPlayback {
     fun trackIdOf(uri: String): String? =
         uri.takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX)?.takeIf { it.isNotBlank() }
 
-    /** Resolves the `28:ctrp256` Widevine HLS media playlist for [trackId] and returns its UTF-8 bytes. */
+    /** Non-numeric ids (e.g. `i.xxxx`) belong to iCloud Music Library uploads rather than the catalogue. */
+    internal fun isLibraryTrackId(trackId: String): Boolean =
+        trackId.isNotBlank() && !trackId.all(Char::isDigit)
+
+    internal fun playbackRequestBody(trackId: String): String =
+        JSONObject().apply {
+            if (isLibraryTrackId(trackId)) put("universalLibraryId", trackId)
+            else put("salableAdamId", trackId)
+        }.toString()
+
+    internal fun licenseRequestBody(
+        trackId: String,
+        keyUri: String,
+        challengeB64: String,
+    ): String = JSONObject()
+        .put("challenge", challengeB64)
+        .put("key-system", "com.widevine.alpha")
+        .put("uri", keyUri)
+        .put("adamId", trackId)
+        .put("isLibrary", isLibraryTrackId(trackId))
+        .put("user-initiated", true)
+        .toString()
+
+    internal fun selectAsset(song: JSONObject, defaultLicenseUrl: String = LICENSE_URL): SelectedAsset? {
+        val assets = song.optJSONArray("assets") ?: return null
+        val songLicense = song.optString("hls-key-server-url").takeIf { it.isNotBlank() } ?: defaultLicenseUrl
+        var best: SelectedAsset? = null
+        var bestRank = -1
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val url = a.optString("URL").takeIf { it.isNotBlank() } ?: continue
+            val flavor = a.optString("flavor")
+            val path = runCatching { URL(url).path.lowercase() }.getOrDefault(url.lowercase())
+            val isHls = path.endsWith(".m3u8") || flavor.contains("ctrp", ignoreCase = true)
+            val rank = when {
+                flavor == FLAVOR_AAC_256 -> 3
+                isHls && flavor.contains("256") -> 2
+                isHls -> 1
+                else -> 0
+            }
+            if (rank > bestRank) {
+                val lic = a.optString("license-url").takeIf { it.isNotBlank() } ?: songLicense
+                best = SelectedAsset(url = url, flavor = flavor, licenseUrl = lic)
+                bestRank = rank
+                if (rank == 3) break
+            }
+        }
+        return best
+    }
+
+    /** Resolves the HLS media playlist for [trackId] (catalogue or iCloud library) and returns its UTF-8 bytes. */
     fun resolvePlaylistBytes(context: Context, trackId: String): ByteArray {
         val (devToken, userToken) = tokens(context)
-        val body = JSONObject().put("salableAdamId", trackId).toString()
+        val body = playbackRequestBody(trackId)
         val resp = postJson(WEB_PLAYBACK_URL, devToken, userToken, body)
         val songList = resp.optJSONArray("songList")
             ?: throw IOException("webPlayback returned no songList for $trackId")
         if (songList.length() == 0) throw IOException("webPlayback songList empty for $trackId")
-        val assets = songList.getJSONObject(0).optJSONArray("assets")
-            ?: throw IOException("webPlayback returned no assets for $trackId")
-
-        var playlistUrl: String? = null
-        var licenseUrl = LICENSE_URL
-        for (i in 0 until assets.length()) {
-            val a = assets.getJSONObject(i)
-            val flavor = a.optString("flavor")
-            val url = a.optString("URL").takeIf { it.isNotBlank() } ?: continue
-            if (flavor == FLAVOR_AAC_256 || playlistUrl == null) {
-                playlistUrl = url
-                a.optString("license-url").takeIf { it.isNotBlank() }?.let { licenseUrl = it }
-                if (flavor == FLAVOR_AAC_256) break
-            }
-        }
-        val m3u8Url = playlistUrl ?: throw IOException("No 28:ctrp256 asset for $trackId")
-        CadenceLog.i("webplay", "track=$trackId url=$m3u8Url")
+        val song = songList.getJSONObject(0)
+        val selected = selectAsset(song) ?: throw IOException("No playable asset for $trackId")
+        val m3u8Url = selected.url
+        val licenseUrl = selected.licenseUrl
+        CadenceLog.i("webplay", "track=$trackId library=${isLibraryTrackId(trackId)} flavor=${selected.flavor} url=$m3u8Url")
 
         val rawM3u8 = getText(m3u8Url)
         val keyUri = extractWidevineKeyUri(rawM3u8)
@@ -78,14 +122,11 @@ object WebPlayback {
         val (devToken, userToken) = tokens(context)
         val meta = synchronized(keyMetaByTrack) { keyMetaByTrack[trackId] }
             ?: throw IOException("Missing Widevine key URI for $trackId")
-        val reqJson = JSONObject()
-            .put("challenge", Base64.getEncoder().encodeToString(challenge))
-            .put("key-system", "com.widevine.alpha")
-            .put("uri", meta.keyUri)
-            .put("adamId", trackId)
-            .put("isLibrary", false)
-            .put("user-initiated", true)
-            .toString()
+        val reqJson = licenseRequestBody(
+            trackId = trackId,
+            keyUri = meta.keyUri,
+            challengeB64 = Base64.getEncoder().encodeToString(challenge),
+        )
         val resp = postJson(meta.licenseUrl, devToken, userToken, reqJson)
         val errorCode = resp.optInt("errorCode", 0)
         val status = resp.optInt("status", 0)
@@ -209,6 +250,8 @@ object WebPlayback {
     }
 
     private fun fetchClearM4a(context: Context, trackId: String, outFile: java.io.File): Boolean {
+        // FairPlay m4pAsset only accepts numeric catalogue adamIds; library uploads stream via WebPlayback.
+        if (isLibraryTrackId(trackId)) return false
         if (!app.cadence.backend.engine.media.EngineDownloader.initNative(context)) return false
         val asset = app.cadence.backend.engine.media.NativeWrapper.m4pAsset(trackId) ?: return false
         val m4pTmp = java.io.File(context.cacheDir, "aac_tmp_${trackId}_${System.nanoTime()}.m4p")

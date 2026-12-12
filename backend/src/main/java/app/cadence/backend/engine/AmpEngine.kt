@@ -369,6 +369,10 @@ class AmpEngine(private val cfg: AmpConfig) {
     suspend fun libraryPlaylistTracks(libraryPlaylistId: String, offset: Int = 0): JSONObject? =
         me("library/playlists/$libraryPlaylistId/tracks?limit=100&offset=$offset&include=catalog&extend=extendedAssetUrls")
 
+    /** A library album's tracks (supports both matched catalogue tracks and uploaded `i.xxxx` tracks). */
+    suspend fun libraryAlbumTracks(libraryAlbumId: String, offset: Int = 0): JSONObject? =
+        me("library/albums/$libraryAlbumId/tracks?limit=100&offset=$offset&include=catalog&extend=extendedAssetUrls")
+
     /** Browse seed for Home: Apple's album charts. */
     suspend fun charts(): JSONObject? =
         get("charts?types=albums&limit=12&extend=extendedAssetUrls")
@@ -425,7 +429,7 @@ object Mapping {
             recordLabel = attrs.optString("recordLabel").takeIf { it.isNotBlank() },
             trackCount = attrs.optInt("trackCount", 0),
             isSingle = attrs.optBoolean("isSingle", false),
-            available = isAvailable(attrs),
+            available = isAvailable(attrs) || json.optString("type") == "library-albums",
         )
     }
 
@@ -496,6 +500,28 @@ object Mapping {
         return (0 until data.length()).mapNotNull { i ->
             data.optJSONObject(i)?.optJSONObject("relationships")?.optJSONObject("catalog")
                 ?.optJSONArray("data")?.optJSONObject(0)?.takeIf { it.optJSONObject("attributes") != null }
+        }
+    }
+
+    /**
+     * Each playable row of an account-library page, preferring its catalogue counterpart when
+     * present and falling back to the library item itself for user-uploaded iCloud Music Library
+     * songs/albums/artists that have no `catalogId`.
+     */
+    fun libraryItems(page: JSONObject): List<JSONObject> {
+        val data = page.optJSONArray("data") ?: return emptyList()
+        return (0 until data.length()).mapNotNull { i ->
+            val row = data.optJSONObject(i) ?: return@mapNotNull null
+            val counterpart = row.optJSONObject("relationships")?.optJSONObject("catalog")
+                ?.optJSONArray("data")?.optJSONObject(0)?.takeIf { it.optJSONObject("attributes") != null }
+            if (counterpart != null) return@mapNotNull counterpart
+            val attrs = row.optJSONObject("attributes") ?: return@mapNotNull null
+            if (row.optString("id").isBlank()) return@mapNotNull null
+            when (row.optString("type")) {
+                "library-songs" -> row.takeIf { isAvailable(attrs) }
+                "library-albums", "library-artists" -> row
+                else -> null
+            }
         }
     }
 

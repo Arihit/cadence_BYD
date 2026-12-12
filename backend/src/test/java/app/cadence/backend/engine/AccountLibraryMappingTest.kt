@@ -17,6 +17,8 @@ class AccountLibraryMappingTest {
         "relationships":{"catalog":{"data":[{"id":"653818297","type":"songs","attributes":{"name":"Take On Me","artistName":"a-ha"}}]}}}"""
     private val uploaded = """{"id":"i.UPLD","type":"library-songs","attributes":{"name":"My upload"},
         "relationships":{"catalog":{"data":[]}}}"""
+    private val uploadedPlayable = """{"id":"i.PLAY","type":"library-songs","attributes":{"name":"My playable upload","artistName":"Indie","albumName":"Demo","playParams":{"id":"i.PLAY","kind":"song","isLibrary":true}},
+        "relationships":{"catalog":{"data":[]}}}"""
     private val noRelationships = """{"id":"i.NONE","type":"library-songs","attributes":{"name":"Old"}}"""
     private val stub = """{"id":"i.STUB","type":"library-songs","attributes":{"name":"Stub"},
         "relationships":{"catalog":{"data":[{"id":"99","type":"songs"}]}}}"""
@@ -26,6 +28,12 @@ class AccountLibraryMappingTest {
         val counterparts = Mapping.catalogCounterparts(page("$matched,$uploaded,$noRelationships,$stub", next = true))
         assertEquals(listOf("653818297"), counterparts.map { it.getString("id") })
         assertTrue(Mapping.catalogCounterparts(JSONObject("{}")).isEmpty())
+    }
+
+    @Test
+    fun libraryItemsFallBackToPlayableUploadedSongs() {
+        val items = Mapping.libraryItems(page("$matched,$uploaded,$uploadedPlayable,$noRelationships,$stub", next = false))
+        assertEquals(listOf("653818297", "i.PLAY"), items.map { it.getString("id") })
     }
 
     @Test
