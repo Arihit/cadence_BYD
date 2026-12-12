@@ -202,6 +202,14 @@ fun UpdateDialog() {
                 text = {
                     Column(Modifier.fillMaxWidth()) {
                         ReleaseMetaRow(s.release)
+                        if (!s.savedPath.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "/sdcard/${s.savedPath}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         if (s.needsInstallPermission) {
                             Spacer(Modifier.height(10.dp))
                             Text(

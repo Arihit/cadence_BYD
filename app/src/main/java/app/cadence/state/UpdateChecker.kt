@@ -1,8 +1,11 @@
 package app.cadence.state
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import app.cadence.state.settings.UpdateChannel
@@ -53,6 +56,7 @@ sealed interface UpdateState {
         val release: ReleaseInfo,
         val apkFile: File,
         val needsInstallPermission: Boolean,
+        val savedPath: String? = null,
     ) : UpdateState
     data class UpToDate(val currentVersion: String) : UpdateState
     data class Error(val message: String) : UpdateState
@@ -175,57 +179,69 @@ class UpdateChecker(
         downloadJob?.cancel()
         downloadJob = scope.launch {
             _state.value = UpdateState.Downloading(release, progress = null, downloadedBytes = 0L, totalBytes = release.apkSizeBytes)
-            val result = withContext(Dispatchers.IO) {
-                cleanUpdatesDir()
-                updatesDir.mkdirs()
-                val safeTag = release.tag.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                val partFile = File(updatesDir, "$safeTag.apk.part")
-                val finalFile = File(updatesDir, "$safeTag.apk")
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "Cadence-Android/$currentVersionName")
-                }
-                try {
-                    val code = conn.responseCode
-                    if (code !in 200..299) error("HTTP $code")
-                    val total = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
-                    var downloaded = 0L
-                    var lastEmit = 0L
-                    conn.inputStream.use { input ->
-                        partFile.outputStream().use { output ->
-                            val buf = ByteArray(16 * 1024)
-                            while (isActive) {
-                                val read = input.read(buf)
-                                if (read < 0) break
-                                output.write(buf, 0, read)
-                                downloaded += read
-                                val now = System.currentTimeMillis()
-                                if (now - lastEmit >= 120L || (total > 0 && downloaded >= total)) {
-                                    lastEmit = now
-                                    val frac = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else null
-                                    _state.value = UpdateState.Downloading(release, frac, downloaded, total)
+            val outcome = runCatching {
+                withContext(Dispatchers.IO) {
+                    cleanUpdatesDir()
+                    updatesDir.mkdirs()
+                    val safeTag = release.tag.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    val partFile = File(updatesDir, "$safeTag.apk.part")
+                    val finalFile = File(updatesDir, "$safeTag.apk")
+                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15_000
+                        readTimeout = 30_000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "Cadence-Android/$currentVersionName")
+                    }
+                    try {
+                        val code = conn.responseCode
+                        if (code !in 200..299) error("HTTP $code")
+                        val total = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
+                        var downloaded = 0L
+                        var lastEmit = 0L
+                        conn.inputStream.use { input ->
+                            partFile.outputStream().use { output ->
+                                val buf = ByteArray(16 * 1024)
+                                while (isActive) {
+                                    val read = input.read(buf)
+                                    if (read < 0) break
+                                    output.write(buf, 0, read)
+                                    downloaded += read
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastEmit >= 120L || (total > 0 && downloaded >= total)) {
+                                        lastEmit = now
+                                        val frac = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else null
+                                        _state.value = UpdateState.Downloading(release, frac, downloaded, total)
+                                    }
                                 }
                             }
                         }
-                    }
-                    if (!isActive) throw CancellationException()
-                    if (!partFile.renameTo(finalFile)) {
-                        partFile.copyTo(finalFile, overwrite = true)
+                        if (!isActive) throw CancellationException()
+                        if (!partFile.renameTo(finalFile)) {
+                            partFile.copyTo(finalFile, overwrite = true)
+                            partFile.delete()
+                        }
+                        val downloadName = "cadence-byd-$safeTag.apk"
+                        val savedPath = publishToDownloads(finalFile, downloadName)
+                        finalFile to savedPath
+                    } catch (t: Throwable) {
                         partFile.delete()
+                        throw t
+                    } finally {
+                        conn.disconnect()
                     }
-                    finalFile
-                } catch (t: Throwable) {
-                    partFile.delete()
-                    throw t
-                } finally {
-                    conn.disconnect()
                 }
             }
-            val needsPerm = !context.packageManager.canRequestPackageInstalls()
-            _state.value = UpdateState.ReadyToInstall(release, result, needsPerm)
-            if (!needsPerm) installApk(result)
+            outcome.fold(
+                onSuccess = { (result, savedPath) ->
+                    val needsPerm = !context.packageManager.canRequestPackageInstalls()
+                    _state.value = UpdateState.ReadyToInstall(release, result, needsPerm, savedPath)
+                    if (!needsPerm) installApk(result)
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    _state.value = UpdateState.Error(err.message ?: "Download failed")
+                },
+            )
         }
     }
 
@@ -272,6 +288,36 @@ class UpdateChecker(
         }
         context.startActivity(intent)
     }
+
+    private fun publishToDownloads(apkFile: File, fileName: String): String? = runCatching {
+        val resolver = context.contentResolver
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        runCatching {
+            resolver.delete(
+                collection,
+                "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} = ?",
+                arrayOf(fileName, "${Environment.DIRECTORY_DOWNLOADS}/"),
+            )
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: return null
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                apkFile.inputStream().use { input -> input.copyTo(out) }
+            } ?: error("Cannot open MediaStore Downloads output stream")
+            val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+            "${Environment.DIRECTORY_DOWNLOADS}/$fileName"
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+    }.getOrNull()
 
     private fun cleanUpdatesDir() {
         if (!updatesDir.isDirectory) return
