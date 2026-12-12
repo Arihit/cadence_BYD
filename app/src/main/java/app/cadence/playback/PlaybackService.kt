@@ -108,6 +108,9 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         val aacCache = app.cadence.backend.engine.stream.WebPlayback.aacCache(applicationContext)
+        val directWebHttpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(app.cadence.backend.engine.stream.WebPlayback.WEB_HEADERS)
         val mediaSourceFactory = object : androidx.media3.exoplayer.source.MediaSource.Factory {
             override fun setDrmSessionManagerProvider(drmSessionManagerProvider: androidx.media3.exoplayer.drm.DrmSessionManagerProvider) =
                 apply { baseMediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider) }
@@ -133,6 +136,15 @@ class PlaybackService : MediaSessionService() {
                     null
                 }
                 val webId = if (localUri == null) app.cadence.backend.engine.stream.WebPlayback.trackIdOf(uri) else null
+                if (webId != null && app.cadence.backend.engine.stream.WebPlayback.isLibraryTrackId(webId)) {
+                    return ResolvingWebMediaSource(
+                        context = applicationContext,
+                        trackId = webId,
+                        originalItem = mediaItem,
+                        hlsSourceFactory = baseMediaSourceFactory,
+                        directHttpFactory = directWebHttpFactory,
+                    )
+                }
                 val cached = webId?.let { aacCache.cachedFile(it) }
                 val effective = when {
                     localUri != null -> {
@@ -723,5 +735,113 @@ private class AppleWidevineDrmCallback(
     ): androidx.media3.exoplayer.drm.MediaDrmCallback.Response {
         val bytes = app.cadence.backend.engine.stream.WebPlayback.exchangeLicense(context, trackId, request.data)
         return androidx.media3.exoplayer.drm.MediaDrmCallback.Response.Builder(bytes).build()
+    }
+}
+
+/**
+ * Resolves an iCloud library track (`i.xxxx`) asynchronously via Apple's `webPlayback` endpoint
+ * before delegating to either a direct progressive stream (`.m4a`/`.mp3`, unencrypted) or an HLS
+ * stream (clear or Widevine), without blocking ExoPlayer's main/playback thread.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class ResolvingWebMediaSource(
+    private val context: android.content.Context,
+    private val trackId: String,
+    private val originalItem: MediaItem,
+    private val hlsSourceFactory: androidx.media3.exoplayer.source.MediaSource.Factory,
+    private val directHttpFactory: androidx.media3.datasource.DataSource.Factory,
+) : androidx.media3.exoplayer.source.CompositeMediaSource<Unit>() {
+
+    @Volatile private var released = false
+    @Volatile private var resolveError: java.io.IOException? = null
+    private var child: androidx.media3.exoplayer.source.MediaSource? = null
+    private var pending: java.util.concurrent.Future<*>? = null
+
+    override fun getMediaItem(): MediaItem = originalItem
+
+    override fun prepareSourceInternal(mediaTransferListener: androidx.media3.datasource.TransferListener?) {
+        super.prepareSourceInternal(mediaTransferListener)
+        released = false
+        resolveError = null
+        val looper = android.os.Looper.myLooper() ?: android.os.Looper.getMainLooper()
+        val playbackHandler = android.os.Handler(looper)
+        pending = resolveExecutor.submit {
+            try {
+                val resolved = app.cadence.backend.engine.stream.WebPlayback.resolveStream(context, trackId)
+                playbackHandler.post {
+                    if (released) return@post
+                    val source = when (resolved) {
+                        is app.cadence.backend.engine.stream.WebPlayback.ResolvedStream.Direct -> {
+                            val directItem = MediaItem.Builder()
+                                .setMediaId(originalItem.mediaId)
+                                .setUri(android.net.Uri.parse(resolved.url))
+                                .setMediaMetadata(originalItem.mediaMetadata)
+                                .build()
+                            androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(directHttpFactory)
+                                .createMediaSource(directItem)
+                        }
+                        is app.cadence.backend.engine.stream.WebPlayback.ResolvedStream.Hls -> {
+                            val hlsBuilder = MediaItem.Builder()
+                                .setMediaId(originalItem.mediaId)
+                                .setUri(app.cadence.backend.engine.stream.WebPlayback.uriFor(trackId))
+                                .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                                .setMediaMetadata(originalItem.mediaMetadata)
+                            if (resolved.encrypted) {
+                                hlsBuilder.setDrmConfiguration(
+                                    MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
+                                        .setLicenseUri("https://cadence.local/widevine/$trackId")
+                                        .build(),
+                                )
+                            }
+                            hlsSourceFactory.createMediaSource(hlsBuilder.build())
+                        }
+                    }
+                    child = source
+                    prepareChildSource(Unit, source)
+                }
+            } catch (t: Throwable) {
+                val err = if (t is java.io.IOException) t else java.io.IOException(t)
+                CadenceLog.e("webplay", "resolve library track $trackId failed", err)
+                resolveError = err
+            }
+        }
+    }
+
+    override fun maybeThrowSourceInfoRefreshError() {
+        resolveError?.let { throw it }
+        super.maybeThrowSourceInfoRefreshError()
+    }
+
+    override fun onChildSourceInfoRefreshed(
+        childSourceId: Unit,
+        mediaSource: androidx.media3.exoplayer.source.MediaSource,
+        newTimeline: androidx.media3.common.Timeline,
+    ) {
+        refreshSourceInfo(newTimeline)
+    }
+
+    override fun createPeriod(
+        id: androidx.media3.exoplayer.source.MediaSource.MediaPeriodId,
+        allocator: androidx.media3.exoplayer.upstream.Allocator,
+        startPositionUs: Long,
+    ): androidx.media3.exoplayer.source.MediaPeriod =
+        checkNotNull(child) { "Child source not prepared yet for $trackId" }.createPeriod(id, allocator, startPositionUs)
+
+    override fun releasePeriod(mediaPeriod: androidx.media3.exoplayer.source.MediaPeriod) {
+        child?.releasePeriod(mediaPeriod)
+    }
+
+    override fun releaseSourceInternal() {
+        released = true
+        pending?.cancel(true)
+        pending = null
+        child = null
+        super.releaseSourceInternal()
+    }
+
+    companion object {
+        private val resolveExecutor = java.util.concurrent.Executors.newCachedThreadPool { r ->
+            Thread(r, "cadence-web-resolve").apply { isDaemon = true }
+        }
     }
 }

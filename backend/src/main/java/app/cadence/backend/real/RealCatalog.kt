@@ -560,6 +560,7 @@ class RealCatalog(
     // ---- profile: the account's own playlists and favourites ----
 
     @Volatile private var accountPlaylists: List<Playlist> = emptyList()
+    @Volatile private var favoritesPlaylistId: String? = null
     @Volatile private var favoriteIds: Set<String> = emptySet()
     @Volatile private var libraryLoaded = false
     private val favLock = Any()
@@ -642,6 +643,7 @@ class RealCatalog(
         val loaded = accountPlaylists.filter { it.trackIds.isNotEmpty() }.associateBy { it.id }
         val fresh = ArrayList<Playlist>(data.length())
         val favorites: String? = Mapping.favouritesPlaylistId(data)
+        favoritesPlaylistId = favorites
         for (i in 0 until data.length()) {
             val json = data.optJSONObject(i) ?: continue
             val playlist = Mapping.libraryPlaylist(json) ?: continue
@@ -691,13 +693,61 @@ class RealCatalog(
      * albums instead of creating duplicate synthetic albums.
      */
     suspend fun loadAccountLibrary() {
+        val uploadedFavs = LinkedHashSet<String>()
         libraryIds("albums", account.albumIds.isEmpty()) { (albumHit(it, 0) as? SearchHit.AlbumHit)?.album?.id }
             ?.let { account = account.copy(albumIds = it); changed() }
-        libraryIds("songs", account.trackIds.isEmpty()) { (songHit(it, 0) as? SearchHit.SongHit)?.track?.id }
-            ?.let { account = account.copy(trackIds = it); changed() }
+        libraryIds("songs", account.trackIds.isEmpty()) { json ->
+            val id = (songHit(json, 0) as? SearchHit.SongHit)?.track?.id
+            if (id != null && !id.all(Char::isDigit) && json.optJSONObject("attributes")?.optBoolean("inFavorites", false) == true) {
+                uploadedFavs += id
+            }
+            id
+        }?.let { account = account.copy(trackIds = it); changed() }
         libraryIds("artists", account.artistIds.isEmpty()) { (artistHit(it, 0) as? SearchHit.ArtistHit)?.artist?.id }
             ?.let { account = account.copy(artistIds = it); changed() }
-        CadenceLog.i("library", "account songs=${account.trackIds.size} albums=${account.albumIds.size} artists=${account.artistIds.size}")
+        val uploadedSongIds = account.trackIds.filter { !it.all(Char::isDigit) }
+        if (uploadedSongIds.isNotEmpty()) {
+            for (chunk in uploadedSongIds.chunked(100)) {
+                val ratings = engine.librarySongRatings(chunk)?.optJSONArray("data") ?: continue
+                for (i in 0 until ratings.length()) {
+                    val row = ratings.optJSONObject(i) ?: continue
+                    val value = row.optJSONObject("attributes")?.optInt("value", 0) ?: 0
+                    val id = row.optString("id")
+                    if (value == 1 && id.isNotBlank()) uploadedFavs += id
+                }
+            }
+        }
+        if (uploadedFavs.isNotEmpty()) {
+            mergeUploadedFavorites(uploadedFavs)
+        }
+        CadenceLog.i("library", "account songs=${account.trackIds.size} albums=${account.albumIds.size} artists=${account.artistIds.size} uploadedFavs=${uploadedFavs.size}")
+    }
+
+    private suspend fun mergeUploadedFavorites(uploadedFavIds: Set<String>) {
+        val addedTracks = uploadedFavIds.mapNotNull(::track)
+        if (addedTracks.isEmpty()) return
+        val addedIds = addedTracks.map { it.id }.toSet()
+        synchronized(favLock) {
+            favoriteIds = favoriteIds + addedIds
+        }
+        val favPid = favoritesPlaylistId
+        if (favPid != null) {
+            accountPlaylists = accountPlaylists.map { p ->
+                if (p.id == favPid) {
+                    val merged = (p.trackIds + addedIds).distinct()
+                    p.copy(trackIds = merged)
+                } else {
+                    p
+                }
+            }
+        }
+        favoritesStore?.let { store ->
+            val allFavTracks = favoriteIds.mapNotNull(::track)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { store.reconcileRemote(allFavTracks) }
+            }
+        }
+        changed()
     }
 
     /**
@@ -756,10 +806,11 @@ class RealCatalog(
         if (found > 0) changed()
     }
 
-    /** Songs of a library playlist, through their catalogue counterparts (what can be played). */
+    /** Songs of a library playlist, preferring catalogue counterparts and falling back to library songs. */
     private suspend fun libraryPlaylistSongs(playlistId: String): List<String>? {
         val ids = ArrayList<String>()
         val unresolvedCatalogIds = ArrayList<String>()
+        val fallbackByCatalogId = LinkedHashMap<String, JSONObject>()
         val rawId = playlistId.removePrefix("lp:")
         var offset = 0
         while (offset < MAX_LIBRARY_PLAYLIST_SONGS) {
@@ -775,17 +826,17 @@ class RealCatalog(
                 val catalog = item.optJSONObject("relationships")?.optJSONObject("catalog")
                     ?.optJSONArray("data")?.optJSONObject(0)
                     ?.takeIf { it.optJSONObject("attributes") != null }
-                if (catalog != null) {
-                    (songHit(catalog, 0) as? SearchHit.SongHit)?.let { ids += it.track.id }
+                val mappedCatalogId = catalog?.let { (songHit(it, 0) as? SearchHit.SongHit)?.track?.id }
+                if (mappedCatalogId != null) {
+                    ids += mappedCatalogId
                 } else {
                     val catId = item.optJSONObject("attributes")?.optJSONObject("playParams")?.optString("catalogId")
                         ?.takeIf { it.isNotBlank() }
                     if (catId != null) {
                         unresolvedCatalogIds += catId
+                        fallbackByCatalogId[catId] = item
                         ids += catId
-                    } else if (item.optString("type") == "library-songs" &&
-                        item.optJSONObject("attributes")?.optJSONObject("playParams") != null
-                    ) {
+                    } else if (item.optJSONObject("attributes")?.optJSONObject("playParams") != null) {
                         (songHit(item, 0) as? SearchHit.SongHit)?.let { ids += it.track.id }
                     }
                 }
@@ -796,6 +847,22 @@ class RealCatalog(
         for (chunk in unresolvedCatalogIds.filter { track(it) == null }.distinct().chunked(100)) {
             val data = engine.songsByIds(chunk)?.optJSONArray("data") ?: continue
             for (i in 0 until data.length()) data.optJSONObject(i)?.let { songHit(it, 0) }
+        }
+        // If a catalogId could not be resolved in this storefront (e.g. matched/delisted upload),
+        // fall back to the library-songs row itself so the track still appears and plays.
+        for (idx in ids.indices) {
+            val id = ids[idx]
+            if (track(id) == null) {
+                val fallback = fallbackByCatalogId[id] ?: continue
+                val mapped = (songHit(fallback, 0) as? SearchHit.SongHit)?.track?.id
+                if (mapped != null) ids[idx] = mapped
+            }
+        }
+        if (playlistId == favoritesPlaylistId) {
+            val uploadedFavs = favoriteIds.filter { !it.all(Char::isDigit) && track(it) != null }
+            for (favId in uploadedFavs) {
+                if (favId !in ids) ids += favId
+            }
         }
         return ids
     }

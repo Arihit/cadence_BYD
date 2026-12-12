@@ -14,12 +14,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.C
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -53,10 +59,13 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+/** True while the full-screen Now Playing sheet covers the underlying page. */
+val LocalPlayerExpanded = compositionLocalOf { false }
+
 /**
  * A cover that can move. With a [motion] video it loops that (muted); without one it animates the
- * procedural artwork itself. Falls back to the static image when motion covers are off, motion is
- * reduced, or [animate] is false. The static image always sits underneath, so there is never a blank frame.
+ * procedural artwork itself. Falls back to the static image when motion covers are off or
+ * [animate] is false. The static image always sits underneath, so there is never a blank frame.
  */
 @Composable
 fun CoverArt(
@@ -70,46 +79,97 @@ fun CoverArt(
 ) {
     val c = LocalContainer.current
     val settings by c.settings.state.collectAsStateWithLifecycle()
-    val moving = settings.motionCovers && !LocalReduceMotion.current
+    val showVideo = settings.motionCovers
+    val showProcedural = settings.motionCovers && !LocalReduceMotion.current
     Box(modifier.aspectRatio(1f).clip(shape)) {
         // Real cover art when the backend has one; procedural art is the base/fallback.
         Artwork(key, colors, Modifier.fillMaxSize(), androidx.compose.ui.graphics.RectangleShape, coverUrl = coverUrl)
-        if (!moving) return@Box
+        if (!showVideo) return@Box
         val uri = c.repository.motionUri(motion)
         if (uri != null) VideoCover(uri, playing = animate, Modifier.fillMaxSize())
         // Don't animate procedural shapes on top of a real photo.
-        else if (coverUrl == null) ProceduralCover(key, colors, running = animate, Modifier.fillMaxSize())
+        else if (coverUrl == null && showProcedural) ProceduralCover(key, colors, running = animate, Modifier.fillMaxSize())
     }
 }
 
-/** Muted looping video on a TextureView (so the monochrome filter can apply to it). Fades in on first frame. */
+/**
+ * Muted looping video on a TextureView (so the monochrome filter can apply to it). Fades in on first
+ * frame, caps resolution/bitrate for car GPUs, and pauses synchronously on `ON_PAUSE` / detaches on
+ * `ON_STOP` so pressing Home never competes with hardware video decoding.
+ */
 @Composable
 private fun VideoCover(uri: String, playing: Boolean, modifier: Modifier) {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    var started by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     var ready by remember(uri) { mutableStateOf(false) }
     val player = remember(uri) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(uri))
-            repeatMode = Player.REPEAT_MODE_ONE
-            volume = 0f
-            prepare()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1_500, 3_000, 500, 1_000)
+            .build()
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setMaxVideoSize(480, 480)
+                    .setMaxVideoBitrate(1_500_000)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+                setMediaItem(MediaItem.fromUri(uri))
+                repeatMode = Player.REPEAT_MODE_ONE
+                volume = 0f
+                prepare()
+            }
+    }
+    DisposableEffect(player, lifecycle) {
+        val listener = object : Player.Listener { override fun onRenderedFirstFrame() { ready = true } }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> started = true
+                Lifecycle.Event.ON_RESUME -> resumed = true
+                Lifecycle.Event.ON_PAUSE -> {
+                    resumed = false
+                    player.playWhenReady = false
+                    player.pause()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    resumed = false
+                    started = false
+                    player.playWhenReady = false
+                    player.pause()
+                    player.clearVideoSurface()
+                }
+                else -> Unit
+            }
+        }
+        player.addListener(listener)
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            player.removeListener(listener)
+            player.stop()
+            player.release()
         }
     }
-    DisposableEffect(player) {
-        val listener = object : Player.Listener { override fun onRenderedFirstFrame() { ready = true } }
-        player.addListener(listener)
-        onDispose { player.removeListener(listener); player.release() }
+    LaunchedEffect(player, playing, resumed) {
+        val shouldPlay = playing && resumed
+        player.playWhenReady = shouldPlay
+        if (!shouldPlay) player.pause()
     }
-    LaunchedEffect(player, playing) { player.playWhenReady = playing }
-    val alpha by animateFloatAsState(if (ready) 1f else 0f, tween(500), label = "video")
+    val alpha by animateFloatAsState(if (ready && started) 1f else 0f, tween(350), label = "video")
     val mono = LocalMonochrome.current
-    PlayerSurface(
-        player = player,
-        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-        modifier = modifier
-            .graphicsLayer { this.alpha = alpha }
-            .monochrome(mono),
-    )
+    if (started) {
+        PlayerSurface(
+            player = player,
+            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+            modifier = modifier
+                .graphicsLayer { this.alpha = alpha }
+                .monochrome(mono),
+        )
+    }
 }
 
 /** The grayscale `RenderEffect`; null before Android 12, where [monochrome] desaturates instead. */
@@ -154,9 +214,22 @@ private fun ProceduralCover(key: String, colors: List<String>, running: Boolean,
     val specs = remember(key) { ArtworkRenderer.specs(key) }
     val paths = remember(key) { specs.map { ArtworkRenderer.unitPath(it.shape).asComposePath() } }
     val pal = remember(colors) { ArtworkRenderer.palette(colors).map(::Color) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> resumed = false
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     val time = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(running) {
-        if (!running) return@LaunchedEffect
+    LaunchedEffect(running, resumed) {
+        if (!running || !resumed) return@LaunchedEffect
         var last = 0L
         while (true) withFrameNanos { now ->
             if (last != 0L) time.floatValue += (now - last) / 1e9f

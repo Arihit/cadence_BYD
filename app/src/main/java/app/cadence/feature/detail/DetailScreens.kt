@@ -143,7 +143,7 @@ private fun LazyListScope.header(
             val wide = maxWidth >= WIDE_PANE
             val art: @Composable () -> Unit = {
                 CoverArt(
-                    key, colors, motion, animate = true,
+                    key, colors, motion, animate = !app.cadence.core.design.LocalPlayerExpanded.current,
                     if (wide) Modifier.widthIn(max = 280.dp).fillMaxWidth(0.34f)
                     else Modifier.widthIn(max = 280.dp).fillMaxWidth(0.72f),
                     shape(), coverUrl = hiResCover(cover),

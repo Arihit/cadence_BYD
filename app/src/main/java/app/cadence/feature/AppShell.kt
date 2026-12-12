@@ -307,7 +307,11 @@ fun AppShell(openPlayerRequest: Int, linkText: String? = null, linkRequest: Int 
                 },
             ) {
                 Box(Modifier.fillMaxSize()) {
-                    CompositionLocalProvider(LocalBottomInset provides if (hasTrack) 88.dp else 16.dp) {
+                    val playerExpanded by remember { derivedStateOf { expand.value > 0.5f } }
+                    CompositionLocalProvider(
+                        LocalBottomInset provides if (hasTrack) 88.dp else 16.dp,
+                        app.cadence.core.design.LocalPlayerExpanded provides playerExpanded,
+                    ) {
                         NavHost(
                             nav, startDestination = HomeRoute,
                             enterTransition = { slideInHorizontally { it / 6 } + fadeIn() },

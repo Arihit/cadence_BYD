@@ -13,15 +13,22 @@ class WebPlaybackTest {
     @Test
     fun libraryTrackUsesUniversalLibraryIdAndIsLibraryFlag() {
         assertTrue(WebPlayback.isLibraryTrackId("i.AbCdEf123"))
+        assertTrue(WebPlayback.isLibraryTrackId("a.987654"))
         assertFalse(WebPlayback.isLibraryTrackId("653818297"))
 
         val libReq = JSONObject(WebPlayback.playbackRequestBody("i.AbCdEf123"))
         assertEquals("i.AbCdEf123", libReq.getString("universalLibraryId"))
+        assertTrue(libReq.getBoolean("isLibrary"))
         assertFalse(libReq.has("salableAdamId"))
+
+        val subReq = JSONObject(WebPlayback.playbackRequestBody("a.987654"))
+        assertEquals(987654L, subReq.getLong("subscriptionAdamId"))
+        assertTrue(subReq.getBoolean("isLibrary"))
 
         val catReq = JSONObject(WebPlayback.playbackRequestBody("653818297"))
         assertEquals("653818297", catReq.getString("salableAdamId"))
         assertFalse(catReq.has("universalLibraryId"))
+        assertFalse(catReq.has("isLibrary"))
 
         val libLic = JSONObject(WebPlayback.licenseRequestBody("i.AbCdEf123", "data:;base64,AA==", "Y2hhbA=="))
         assertTrue(libLic.getBoolean("isLibrary"))
@@ -33,7 +40,7 @@ class WebPlaybackTest {
     }
 
     @Test
-    fun selectAssetPrefers28Ctrp256ThenAnyHlsAsset() {
+    fun selectAssetPrefersClearDirectAudioForLibraryAndHlsForCatalog() {
         val song = JSONObject(
             """
             {
@@ -46,22 +53,28 @@ class WebPlaybackTest {
             }
             """.trimIndent()
         )
-        val picked = WebPlayback.selectAsset(song)!!
-        assertEquals("https://cdn.apple.com/256.m3u8", picked.url)
-        assertEquals("https://license.apple.com/song", picked.licenseUrl)
+        val pickedCatalog = WebPlayback.selectAsset(song, isLibrary = false)!!
+        assertEquals("https://cdn.apple.com/256.m3u8", pickedCatalog.url)
+        assertTrue(pickedCatalog.isHls)
+        assertEquals("https://license.apple.com/song", pickedCatalog.licenseUrl)
+
+        val pickedLibrary = WebPlayback.selectAsset(song, isLibrary = true)!!
+        assertEquals("https://cdn.apple.com/track.m4a", pickedLibrary.url)
+        assertFalse(pickedLibrary.isHls)
 
         val fallbackSong = JSONObject(
             """
             {
               "assets": [
-                {"flavor": "28:prog", "URL": "https://cdn.apple.com/track.m4a"},
+                {"flavor": "28:fp", "URL": "https://cdn.apple.com/track.m4p"},
                 {"flavor": "32:ctrp128", "URL": "https://cdn.apple.com/128.m3u8", "license-url": "https://license.apple.com/asset"}
               ]
             }
             """.trimIndent()
         )
-        val pickedFallback = WebPlayback.selectAsset(fallbackSong)!!
+        val pickedFallback = WebPlayback.selectAsset(fallbackSong, isLibrary = true)!!
         assertEquals("https://cdn.apple.com/128.m3u8", pickedFallback.url)
+        assertTrue(pickedFallback.isHls)
         assertEquals("https://license.apple.com/asset", pickedFallback.licenseUrl)
     }
 

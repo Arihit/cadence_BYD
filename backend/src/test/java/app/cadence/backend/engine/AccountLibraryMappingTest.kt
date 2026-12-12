@@ -37,6 +37,12 @@ class AccountLibraryMappingTest {
     }
 
     @Test
+    fun ratingsPathRoutesLibrarySongsSeparatelyFromCatalogSongs() {
+        assertEquals("ratings/songs/653818297", AmpEngine.ratingsPath("653818297"))
+        assertEquals("ratings/library-songs/i.PLAY", AmpEngine.ratingsPath("i.PLAY"))
+    }
+
+    @Test
     fun theAccountLibrarySurvivesTheDiskCacheAndOldSnapshotsStillLoad() {
         val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
         val doc = Catalog(emptyList(), emptyList(), emptyList(), emptyList(), AccountLibrary(setOf("1"), setOf("2"), setOf("ar:X")))

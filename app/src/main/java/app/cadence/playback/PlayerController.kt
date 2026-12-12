@@ -375,7 +375,9 @@ class PlayerController(
             .setMediaId(t.id)
             .setUri(Uri.parse(audioUri))
             .setMediaMetadata(meta.build())
-        if (audioUri.startsWith(app.cadence.backend.engine.stream.WebPlayback.SCHEME)) {
+        if (audioUri.startsWith(app.cadence.backend.engine.stream.WebPlayback.SCHEME) &&
+            !app.cadence.backend.engine.stream.WebPlayback.isLibraryTrackId(t.id)
+        ) {
             builder.setMimeType(MimeTypes.APPLICATION_M3U8)
             builder.setDrmConfiguration(
                 MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)

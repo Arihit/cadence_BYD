@@ -25,17 +25,34 @@ object WebPlayback {
     private const val BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
 
+    val WEB_HEADERS: Map<String, String> = mapOf(
+        "Origin" to "https://music.apple.com",
+        "Referer" to "https://music.apple.com/",
+        "User-Agent" to BROWSER_UA,
+    )
+
     private data class KeyMeta(val keyUri: String, val licenseUrl: String)
 
     internal data class SelectedAsset(
         val url: String,
         val flavor: String,
         val licenseUrl: String,
+        val isHls: Boolean,
     )
+
+    sealed class ResolvedStream {
+        data class Hls(val playlistBytes: ByteArray, val encrypted: Boolean) : ResolvedStream()
+        data class Direct(val url: String) : ResolvedStream()
+    }
 
     private val keyMetaByTrack = object : LinkedHashMap<String, KeyMeta>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, KeyMeta>): Boolean =
             size > MAX_KEY_CACHE
+    }
+
+    private val preloadedPlaylists = object : LinkedHashMap<String, ByteArray>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>): Boolean =
+            size > 16
     }
 
     fun uriFor(trackId: String): String = PREFIX + trackId
@@ -43,14 +60,26 @@ object WebPlayback {
     fun trackIdOf(uri: String): String? =
         uri.takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX)?.takeIf { it.isNotBlank() }
 
-    /** Non-numeric ids (e.g. `i.xxxx`) belong to iCloud Music Library uploads rather than the catalogue. */
-    internal fun isLibraryTrackId(trackId: String): Boolean =
+    /** Non-numeric ids (e.g. `i.xxxx`, `a.xxxx`) belong to iCloud Music Library rather than the catalogue. */
+    fun isLibraryTrackId(trackId: String): Boolean =
         trackId.isNotBlank() && !trackId.all(Char::isDigit)
+
+    private val subscriptionLibraryIdRegex = Regex("""^a\.(\d+)$""")
 
     internal fun playbackRequestBody(trackId: String): String =
         JSONObject().apply {
-            if (isLibraryTrackId(trackId)) put("universalLibraryId", trackId)
-            else put("salableAdamId", trackId)
+            val subMatch = subscriptionLibraryIdRegex.matchEntire(trackId)
+            when {
+                subMatch != null -> {
+                    put("subscriptionAdamId", subMatch.groupValues[1].toLong())
+                    put("isLibrary", true)
+                }
+                isLibraryTrackId(trackId) -> {
+                    put("universalLibraryId", trackId)
+                    put("isLibrary", true)
+                }
+                else -> put("salableAdamId", trackId)
+            }
         }.toString()
 
     internal fun licenseRequestBody(
@@ -66,55 +95,127 @@ object WebPlayback {
         .put("user-initiated", true)
         .toString()
 
-    internal fun selectAsset(song: JSONObject, defaultLicenseUrl: String = LICENSE_URL): SelectedAsset? {
-        val assets = song.optJSONArray("assets") ?: return null
+    internal fun selectAsset(
+        song: JSONObject,
+        isLibrary: Boolean = false,
+        defaultLicenseUrl: String = LICENSE_URL,
+    ): SelectedAsset? {
         val songLicense = song.optString("hls-key-server-url").takeIf { it.isNotBlank() } ?: defaultLicenseUrl
+        val assets = song.optJSONArray("assets")
         var best: SelectedAsset? = null
         var bestRank = -1
-        for (i in 0 until assets.length()) {
-            val a = assets.optJSONObject(i) ?: continue
-            val url = a.optString("URL").takeIf { it.isNotBlank() } ?: continue
-            val flavor = a.optString("flavor")
-            val path = runCatching { URL(url).path.lowercase() }.getOrDefault(url.lowercase())
-            val isHls = path.endsWith(".m3u8") || flavor.contains("ctrp", ignoreCase = true)
-            val rank = when {
-                flavor == FLAVOR_AAC_256 -> 3
-                isHls && flavor.contains("256") -> 2
-                isHls -> 1
-                else -> 0
-            }
-            if (rank > bestRank) {
-                val lic = a.optString("license-url").takeIf { it.isNotBlank() } ?: songLicense
-                best = SelectedAsset(url = url, flavor = flavor, licenseUrl = lic)
-                bestRank = rank
-                if (rank == 3) break
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val a = assets.optJSONObject(i) ?: continue
+                val url = a.optString("URL").ifBlank { a.optString("url") }.takeIf { it.isNotBlank() } ?: continue
+                val flavor = a.optString("flavor")
+                val path = runCatching { URL(url).path.lowercase() }.getOrDefault(url.lowercase())
+                val isFairPlayM4p = path.endsWith(".m4p")
+                val isHls = path.endsWith(".m3u8") ||
+                    flavor.contains("ctrp", ignoreCase = true) ||
+                    flavor.contains("hls", ignoreCase = true)
+                val isDirectClearAudio = !isHls && !isFairPlayM4p &&
+                    (path.endsWith(".m4a") || path.endsWith(".mp3") || path.endsWith(".aac") ||
+                        path.endsWith(".mp4") || path.endsWith(".flac") || path.endsWith(".wav"))
+                val hasAssetLicense = a.optString("license-url").isNotBlank()
+                val rank = if (isLibrary) {
+                    when {
+                        isDirectClearAudio && !hasAssetLicense -> 5
+                        flavor == FLAVOR_AAC_256 -> 4
+                        isHls && flavor.contains("256") -> 3
+                        isHls -> 2
+                        !isFairPlayM4p -> 1
+                        else -> 0
+                    }
+                } else {
+                    when {
+                        flavor == FLAVOR_AAC_256 -> 4
+                        isHls && flavor.contains("256") -> 3
+                        isHls -> 2
+                        !isFairPlayM4p -> 1
+                        else -> 0
+                    }
+                }
+                if (rank > bestRank) {
+                    val lic = a.optString("license-url").takeIf { it.isNotBlank() } ?: songLicense
+                    best = SelectedAsset(url = url, flavor = flavor, licenseUrl = lic, isHls = isHls)
+                    bestRank = rank
+                    if ((!isLibrary && rank == 4) || (isLibrary && rank == 5)) break
+                }
             }
         }
-        return best
+        if (best != null) return best
+        val topHls = song.optString("hls-playlist-url").takeIf { it.isNotBlank() }
+        if (topHls != null) return SelectedAsset(url = topHls, flavor = "hls-playlist-url", licenseUrl = songLicense, isHls = true)
+        val topUrl = song.optString("URL").ifBlank { song.optString("url") }.takeIf { it.isNotBlank() }
+        if (topUrl != null) {
+            val path = runCatching { URL(topUrl).path.lowercase() }.getOrDefault(topUrl.lowercase())
+            return SelectedAsset(url = topUrl, flavor = "direct", licenseUrl = songLicense, isHls = path.endsWith(".m3u8"))
+        }
+        return null
     }
 
-    /** Resolves the HLS media playlist for [trackId] (catalogue or iCloud library) and returns its UTF-8 bytes. */
-    fun resolvePlaylistBytes(context: Context, trackId: String): ByteArray {
+    /**
+     * Resolves [trackId] via Apple's `webPlayback` endpoint into either an HLS media playlist
+     * (Widevine or clear) or a direct unencrypted progressive audio URL (common for iCloud uploads).
+     */
+    fun resolveStream(context: Context, trackId: String): ResolvedStream {
         val (devToken, userToken) = tokens(context)
+        val isLibrary = isLibraryTrackId(trackId)
         val body = playbackRequestBody(trackId)
         val resp = postJson(WEB_PLAYBACK_URL, devToken, userToken, body)
         val songList = resp.optJSONArray("songList")
-            ?: throw IOException("webPlayback returned no songList for $trackId")
-        if (songList.length() == 0) throw IOException("webPlayback songList empty for $trackId")
+        if (songList == null || songList.length() == 0) {
+            val failure = resp.optString("failureType").ifBlank { resp.optString("customerMessage") }
+            CadenceLog.e("webplay", "track=$trackId library=$isLibrary empty songList failure='$failure' resp=${resp.toString().take(240)}")
+            throw IOException("webPlayback returned no songList for $trackId${if (failure.isNotBlank()) " ($failure)" else ""}")
+        }
         val song = songList.getJSONObject(0)
-        val selected = selectAsset(song) ?: throw IOException("No playable asset for $trackId")
-        val m3u8Url = selected.url
-        val licenseUrl = selected.licenseUrl
-        CadenceLog.i("webplay", "track=$trackId library=${isLibraryTrackId(trackId)} flavor=${selected.flavor} url=$m3u8Url")
+        val selected = selectAsset(song, isLibrary = isLibrary)
+            ?: throw IOException("No playable asset for $trackId")
+        CadenceLog.i("webplay", "track=$trackId library=$isLibrary hls=${selected.isHls} flavor=${selected.flavor} url=${selected.url}")
 
-        val rawM3u8 = getText(m3u8Url)
+        if (!selected.isHls) {
+            val path = runCatching { URL(selected.url).path.lowercase() }.getOrDefault(selected.url.lowercase())
+            if (path.endsWith(".m4a") || path.endsWith(".mp3") || path.endsWith(".aac") ||
+                path.endsWith(".mp4") || path.endsWith(".flac") || path.endsWith(".wav")
+            ) {
+                return ResolvedStream.Direct(selected.url)
+            }
+            // Ambiguous extension: probe Content-Type / first bytes before deciding HLS vs progressive.
+            val probe = probeUrl(selected.url)
+            if (!probe.isHls) {
+                return ResolvedStream.Direct(selected.url)
+            }
+        }
+
+        val rawM3u8 = getText(selected.url)
+        if (!rawM3u8.trimStart().startsWith("#EXTM3U")) {
+            CadenceLog.i("webplay", "track=$trackId asset did not start with #EXTM3U; treating as direct progressive stream")
+            return ResolvedStream.Direct(selected.url)
+        }
         val keyUri = extractWidevineKeyUri(rawM3u8)
         if (keyUri != null) {
-            synchronized(keyMetaByTrack) { keyMetaByTrack[trackId] = KeyMeta(keyUri, licenseUrl) }
+            synchronized(keyMetaByTrack) { keyMetaByTrack[trackId] = KeyMeta(keyUri, selected.licenseUrl) }
         }
-        val resolved = absolutizePlaylist(rawM3u8, URL(m3u8Url))
-        CadenceLog.i("webplay", "track=$trackId playlist=${resolved.length}B key=${keyUri != null}")
-        return resolved.toByteArray(Charsets.UTF_8)
+        val resolved = absolutizePlaylist(rawM3u8, URL(selected.url))
+        val bytes = resolved.toByteArray(Charsets.UTF_8)
+        synchronized(preloadedPlaylists) { preloadedPlaylists[trackId] = bytes }
+        CadenceLog.i("webplay", "track=$trackId playlist=${bytes.size}B key=${keyUri != null}")
+        return ResolvedStream.Hls(playlistBytes = bytes, encrypted = keyUri != null)
+    }
+
+    /** Resolves the HLS media playlist for [trackId] and returns its UTF-8 bytes. */
+    fun resolvePlaylistBytes(context: Context, trackId: String): ByteArray {
+        synchronized(preloadedPlaylists) { preloadedPlaylists.remove(trackId) }?.let { return it }
+        return when (val stream = resolveStream(context, trackId)) {
+            is ResolvedStream.Hls -> {
+                synchronized(preloadedPlaylists) { preloadedPlaylists.remove(trackId) }
+                stream.playlistBytes
+            }
+            is ResolvedStream.Direct ->
+                throw IOException("Track $trackId resolved to a direct stream (${stream.url}), not HLS")
+        }
     }
 
     /** Exchanges a Widevine [challenge] for [trackId] with Apple's web playback license endpoint. */
@@ -172,6 +273,32 @@ object WebPlayback {
         }
     }
 
+    private data class UrlProbe(val isHls: Boolean)
+
+    private fun probeUrl(url: String): UrlProbe {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("Range", "bytes=0-31")
+            setRequestProperty("Origin", "https://music.apple.com")
+            setRequestProperty("Referer", "https://music.apple.com/")
+            setRequestProperty("User-Agent", BROWSER_UA)
+        }
+        return try {
+            val ct = conn.contentType.orEmpty().lowercase()
+            if (ct.contains("mpegurl") || ct.contains("m3u8")) return UrlProbe(isHls = true)
+            if (ct.startsWith("audio/")) return UrlProbe(isHls = false)
+            val buf = ByteArray(16)
+            val n = runCatching { conn.inputStream.use { it.read(buf) } }.getOrDefault(0)
+            val head = if (n > 0) String(buf, 0, n, Charsets.UTF_8).trimStart() else ""
+            UrlProbe(isHls = head.startsWith("#EXTM3U"))
+        } catch (_: Exception) {
+            UrlProbe(isHls = false)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun getText(url: String): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
@@ -201,7 +328,7 @@ object WebPlayback {
             val trimmed = line.trim()
             when {
                 trimmed.isEmpty() -> line
-                trimmed.startsWith("#EXT-X-MAP:") -> uriRegex.replace(line) { m ->
+                trimmed.startsWith("#EXT-X-MAP:") || trimmed.startsWith("#EXT-X-MEDIA:") -> uriRegex.replace(line) { m ->
                     val abs = URL(baseUrl, m.groupValues[1]).toString()
                     """URI="$abs""""
                 }

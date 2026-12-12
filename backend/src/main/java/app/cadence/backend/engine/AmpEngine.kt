@@ -71,7 +71,8 @@ class AmpEngine(private val cfg: AmpConfig) {
         private const val CATALOG_TTL_MS = 60_000L
 
         /** Subscriber-scoped ratings path for a song (relative to [ME_BASE]). */
-        internal fun ratingsPath(trackId: String) = "ratings/songs/$trackId"
+        internal fun ratingsPath(trackId: String) =
+            if (trackId.all(Char::isDigit)) "ratings/songs/$trackId" else "ratings/library-songs/$trackId"
         /** Authoritative storefront most recently resolved from `/v1/me/storefront`. */
         @Volatile internal var latestStorefront: String? = null
 
@@ -360,6 +361,12 @@ class AmpEngine(private val cfg: AmpConfig) {
     /** One page of the account library ("songs", "albums" or "artists") with catalogue counterparts. */
     suspend fun libraryPage(kind: String, offset: Int): JSONObject? =
         me("library/$kind?limit=100&offset=$offset&include=catalog" + if (kind == "songs") "&extend=extendedAssetUrls" else "")
+
+    /** Batch-reads user ratings (`value == 1` for favourite) for uploaded `library-songs` ids (at most 100 per call). */
+    suspend fun librarySongRatings(ids: List<String>): JSONObject? {
+        if (ids.isEmpty()) return null
+        return me("ratings/library-songs?ids=${ids.joinToString(",")}")
+    }
 
     /** Catalogue songs by id, with their albums and artists (at most 100 ids per call). */
     suspend fun songsByIds(ids: List<String>): JSONObject? =
