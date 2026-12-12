@@ -216,14 +216,16 @@ class RealCatalog(
             return@withLock ids.mapNotNull(::track)
         }
         val appleId = playlistId.removePrefix("pl:")
-        // Recommendations sometimes expose a user/library playlist (like Favorite Songs, `p.xxxx`)
-        // under `pl:`. Querying `/v1/catalog/.../playlists/p.xxxx` omits private iCloud uploads,
-        // so route personal/library playlists through `/v1/me/library/playlists/.../tracks` first.
-        val isLibraryBacked = appleId.startsWith("p.") ||
-            accountPlaylists.any { it.id == "lp:$appleId" } ||
-            (existing != null && isFavoritePlaylist(existing))
-        if (isLibraryBacked) {
-            val libIds = libraryPlaylistSongs("lp:$appleId")
+        // Recommendations expose the user's Favorite Songs under its global `pl.u-` id while
+        // `/v1/me/library/playlists/{id}/tracks` requires the library `p.xxxx` id (`favoritesPlaylistId`).
+        // Route directly to the real library id (never requesting `pl.u-` against `/library/playlists`).
+        val targetLibraryId = when {
+            existing != null && isFavoritePlaylist(existing) && favoritesPlaylistId != null -> favoritesPlaylistId!!
+            appleId.startsWith("p.") || accountPlaylists.any { it.id == "lp:$appleId" } -> "lp:$appleId"
+            else -> null
+        }
+        if (targetLibraryId != null) {
+            val libIds = libraryPlaylistSongs(targetLibraryId)
             if (libIds != null && libIds.isNotEmpty()) {
                 synchronized(playlistsLock) {
                     val idx = personalPlaylists.indexOfFirst { it.id == playlistId }
@@ -231,10 +233,10 @@ class RealCatalog(
                         personalPlaylists = personalPlaylists.toMutableList().also { it[idx] = it[idx].copy(trackIds = libIds) }
                     }
                 }
-                accountPlaylists = accountPlaylists.map { if (it.id == "lp:$appleId") it.copy(trackIds = libIds) else it }
+                accountPlaylists = accountPlaylists.map { if (it.id == targetLibraryId) it.copy(trackIds = libIds) else it }
                 foundPlaylists[playlistId]?.let { foundPlaylists[playlistId] = it.copy(trackIds = libIds) }
                 changes.value += 1
-                CadenceLog.i("playlist", "open $playlistId (library-backed) tracks=${libIds.size}")
+                CadenceLog.i("playlist", "open $playlistId (library-backed via $targetLibraryId) tracks=${libIds.size}")
                 return@withLock libIds.mapNotNull(::track)
             }
         }
@@ -261,22 +263,21 @@ class RealCatalog(
                 offset += data.length()
             }
         }
-        if (existing != null && isFavoritePlaylist(existing)) {
-            val uploadedFavs = favoriteIds.filter { !it.all(Char::isDigit) && track(it) != null }
-            for (favId in uploadedFavs) {
-                if (favId !in ids) ids += favId
-            }
+        val finalIds = if (existing != null && isFavoritePlaylist(existing)) {
+            orderFavoritePlaylistIds(ids)
+        } else {
+            ids
         }
         synchronized(playlistsLock) {
             val idx = personalPlaylists.indexOfFirst { it.id == playlistId }
             if (idx >= 0) {
-                personalPlaylists = personalPlaylists.toMutableList().also { it[idx] = it[idx].copy(trackIds = ids) }
+                personalPlaylists = personalPlaylists.toMutableList().also { it[idx] = it[idx].copy(trackIds = finalIds) }
             }
         }
-        foundPlaylists[playlistId]?.let { foundPlaylists[playlistId] = it.copy(trackIds = ids) }
+        foundPlaylists[playlistId]?.let { foundPlaylists[playlistId] = it.copy(trackIds = finalIds) }
         changes.value += 1
-        CadenceLog.i("playlist", "open $playlistId tracks=${ids.size}")
-        ids.mapNotNull(::track)
+        CadenceLog.i("playlist", "open $playlistId tracks=${finalIds.size}")
+        finalIds.mapNotNull(::track)
     }
 
     private fun mapPlaylistTrack(song: JSONObject): String? {
@@ -592,6 +593,8 @@ class RealCatalog(
     @Volatile private var accountPlaylists: List<Playlist> = emptyList()
     @Volatile private var favoritesPlaylistId: String? = null
     @Volatile private var favoriteIds: Set<String> = emptySet()
+    /** Tracks favourited in this session (newest last) so refresh keeps them at the top of Favorite Songs. */
+    private val recentlyFavorited = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     @Volatile private var libraryLoaded = false
     private val favLock = Any()
     override val libraryPlaylists: List<Playlist> get() = accountPlaylists
@@ -664,6 +667,15 @@ class RealCatalog(
         }
     }
 
+    private fun orderFavoritePlaylistIds(remoteIds: List<String>): List<String> {
+        val recent = synchronized(recentlyFavorited) { recentlyFavorited.toList().asReversed() }
+        val uploadedMissing = favoriteIds.filter { !it.all(Char::isDigit) && it !in remoteIds && it !in recent && track(it) != null }
+        val pinnedTop = (recent.filter { it in favoriteIds && track(it) != null } + uploadedMissing).distinct()
+        if (pinnedTop.isEmpty()) return remoteIds
+        val pinnedSet = pinnedTop.toHashSet()
+        return pinnedTop + remoteIds.filterNot { it in pinnedSet }
+    }
+
     override suspend fun setFavorite(trackId: String, favorite: Boolean): Boolean {
         val info = track(trackId)
         favoritesStore?.let { store ->
@@ -673,6 +685,10 @@ class RealCatalog(
         }
         synchronized(favLock) {
             favoriteIds = if (favorite) favoriteIds + trackId else favoriteIds - trackId
+        }
+        synchronized(recentlyFavorited) {
+            recentlyFavorited.remove(trackId)
+            if (favorite) recentlyFavorited.add(trackId)
         }
         mutateFavoritePlaylists { current ->
             if (favorite) {
@@ -726,8 +742,11 @@ class RealCatalog(
         if (favorites != null) {
             val favIds = playlistLoad.withLock { libraryPlaylistSongs(favorites) }
             if (favIds != null) {
-                accountPlaylists = accountPlaylists.map { if (it.id == favorites) it.copy(trackIds = favIds) else it }
-                val favTracks = favIds.mapNotNull(::track)
+                val prevUploadedFavs = favoriteIds.filter { !it.all(Char::isDigit) && it !in favIds && track(it) != null }
+                val mergedFavIds = orderFavoritePlaylistIds(if (prevUploadedFavs.isEmpty()) favIds else prevUploadedFavs + favIds)
+                accountPlaylists = accountPlaylists.map { if (it.id == favorites) it.copy(trackIds = mergedFavIds) else it }
+                updateMatchingFavoritePlaylists(favorites, mergedFavIds)
+                val favTracks = mergedFavIds.mapNotNull(::track)
                 if (favoritesStore != null) {
                     val mergedIds = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         runCatching {
@@ -802,7 +821,10 @@ class RealCatalog(
         synchronized(favLock) {
             favoriteIds = favoriteIds + addedIds
         }
-        mutateFavoritePlaylists { current -> (current + addedIds).distinct() }
+        mutateFavoritePlaylists { current ->
+            val missing = addedIds.filter { it !in current }
+            orderFavoritePlaylistIds(if (missing.isEmpty()) current else missing + current)
+        }
         favoritesStore?.let { store ->
             val allFavTracks = favoriteIds.mapNotNull(::track)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -923,13 +945,7 @@ class RealCatalog(
         val targetPlaylist = playlist(playlistId) ?: playlist("pl:$rawId")
         val isFavPlaylist = playlistId == favoritesPlaylistId ||
             (targetPlaylist != null && isFavoritePlaylist(targetPlaylist))
-        if (isFavPlaylist) {
-            val extraFavs = favoriteIds.filter { track(it) != null }
-            for (favId in extraFavs) {
-                if (favId !in ids) ids += favId
-            }
-        }
-        return ids
+        return if (isFavPlaylist) orderFavoritePlaylistIds(ids) else ids
     }
 
     // ---- artist page ----
