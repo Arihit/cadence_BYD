@@ -274,8 +274,9 @@ fun ArtistAvatar(artist: Artist, size: Dp = 112.dp, onClick: () -> Unit) {
 @Composable
 fun EqualizerBars(playing: Boolean, modifier: Modifier = Modifier) {
     val reduce = LocalReduceMotion.current
+    val resumed = app.cadence.core.theme.LocalWindowResumed.current
     val color = MaterialTheme.colorScheme.primary
-    if (!playing || reduce) {
+    if (!playing || reduce || !resumed) {
         val heights = if (playing) floatArrayOf(0.55f, 0.95f, 0.65f) else floatArrayOf(0.3f, 0.3f, 0.3f)
         Row(modifier.size(18.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
             heights.forEach { h ->

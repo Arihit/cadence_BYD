@@ -107,6 +107,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 
 @Serializable data object HomeRoute
@@ -144,8 +146,9 @@ fun AppShell(openPlayerRequest: Int, linkText: String? = null, linkRequest: Int 
     val c = LocalContainer.current
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
-    val playerState by c.player.state.collectAsStateWithLifecycle()
-    val hasTrack = playerState.current != null
+    val hasTrack by remember {
+        c.player.state.map { it.current != null }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(c.player.state.value.current != null)
     val downloadJobs by DownloadEngine.jobs.collectAsStateWithLifecycle()
     val downloadsOpen by c.downloadsOpen.collectAsStateWithLifecycle()
     val enqueueEvents by DownloadEngine.enqueueEvents.collectAsStateWithLifecycle()
@@ -342,10 +345,13 @@ fun AppShell(openPlayerRequest: Int, linkText: String? = null, linkRequest: Int 
                     }
                     val miniVisible by remember { derivedStateOf { expand.value < 0.99f } }
                     if (hasTrack && !chrome.immersive && miniVisible) {
+                        val miniMod = Modifier.align(Alignment.BottomCenter).let { m ->
+                            if (expand.value > 0.001f) m.graphicsLayer { alpha = 1f - (expand.value * 3f).coerceAtMost(1f) } else m
+                        }
                         MiniPlayer(
                             onExpand = { settle(1f) },
                             dragModifier = sheetDrag,
-                            modifier = Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = 1f - (expand.value * 3f).coerceAtMost(1f) },
+                            modifier = miniMod,
                         )
                     }
                 }

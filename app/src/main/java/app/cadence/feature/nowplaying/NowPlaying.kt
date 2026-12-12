@@ -264,14 +264,14 @@ private fun TitleRow(info: TrackInfo) {
     Row(Modifier.fillMaxWidth().padding(start = PlayerGutter, end = PlayerGutter - IconInset, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             val text = rememberPlayerTextColors()
-            val reduce = app.cadence.core.theme.LocalReduceMotion.current
+            val allowMarquee = !app.cadence.core.theme.LocalReduceMotion.current && app.cadence.core.theme.LocalWindowResumed.current
             Text(
                 playerState.liveNowPlaying ?: info.track.title,
                 style = MaterialTheme.typography.headlineSmall,
                 color = text.title,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = if (reduce) Modifier else Modifier.basicMarquee(),
+                modifier = if (allowMarquee) Modifier.basicMarquee() else Modifier,
             )
             Text(
                 info.artist.name, style = MaterialTheme.typography.titleMedium, color = text.artist,
@@ -306,7 +306,15 @@ private fun CompactHeader(info: TrackInfo, artModifier: Modifier) {
         Box(artModifier.size(64.dp)) { Artwork(info.album.id, info.album.colors, Modifier.size(64.dp), RoundedCornerShape(14.dp), coverUrl = info.album.cover) }
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             val text = rememberPlayerTextColors()
-            Text(info.track.title, style = MaterialTheme.typography.titleMedium, color = text.title, maxLines = 1, modifier = Modifier.basicMarquee())
+            val allowMarquee = !app.cadence.core.theme.LocalReduceMotion.current && app.cadence.core.theme.LocalWindowResumed.current
+            Text(
+                info.track.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = text.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (allowMarquee) Modifier.basicMarquee() else Modifier,
+            )
             Text(info.artist.name, style = MaterialTheme.typography.bodyMedium, color = text.artist, maxLines = 1)
         }
         val revision by c.repository.revision.collectAsStateWithLifecycle()

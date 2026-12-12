@@ -488,7 +488,14 @@ fun LibrarySectionScreen(kind: LibraryKind) {
                     }
                 }
                 // Playlists: the ones made here, then the account's own, then editorial ones.
-                val rawBase = if (kind == LibraryKind.Playlists) lib.playlists + repo.libraryPlaylists + repo.playlists else repo.playlists
+                // Deduplicate by raw Apple id so a library playlist (`lp:p.xxx`) wins over its
+                // recommendation copy (`pl:p.xxx`).
+                val rawBase = if (kind == LibraryKind.Playlists) {
+                    (lib.playlists + repo.libraryPlaylists + repo.playlists)
+                        .distinctBy { it.id.removePrefix("lp:").removePrefix("pl:") }
+                } else {
+                    repo.playlists
+                }
                 val base = if (kind == LibraryKind.Playlists && selectedFolderId != null) {
                     rawBase.filter { lib.playlistFolders[it.id] == selectedFolderId }
                 } else rawBase

@@ -128,7 +128,8 @@ fun rememberPlaybackClock(isPlaying: Boolean, position: () -> Long): State<Long>
 fun PlayerBackground(modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     val reduce = LocalReduceMotion.current
-    val phaseState = if (reduce) null else rememberInfiniteTransition(label = "bg").animateFloat(
+    val resumed = app.cadence.core.theme.LocalWindowResumed.current
+    val phaseState = if (reduce || !resumed) null else rememberInfiniteTransition(label = "bg").animateFloat(
         0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(24_000, easing = LinearEasing)), label = "t",
     )
     val blobs = listOf(cs.primaryContainer, cs.tertiaryContainer, cs.secondaryContainer)
@@ -170,8 +171,9 @@ class MorphShape(private val morph: Morph, private val progress: Float, private 
 fun MorphPlayButton(isPlaying: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val morph = remember { Morph(MaterialShapes.Circle.normalized(), MaterialShapes.Cookie9Sided.normalized()) }
     val reduce = LocalReduceMotion.current
+    val resumed = app.cadence.core.theme.LocalWindowResumed.current
     val progress by animateFloatAsState(if (isPlaying) 1f else 0f, spring(0.55f, Spring.StiffnessMediumLow), label = "morph")
-    val spinState = if (reduce || !isPlaying) null else rememberInfiniteTransition(label = "spin").animateFloat(
+    val spinState = if (reduce || !isPlaying || !resumed) null else rememberInfiniteTransition(label = "spin").animateFloat(
         0f, 360f, infiniteRepeatable(tween(16_000, easing = LinearEasing)), label = "r",
     )
     val interaction = remember { MutableInteractionSource() }
@@ -251,7 +253,7 @@ fun SeekBar(
     var width by remember { mutableFloatStateOf(1f) }
     val dur = durationMs.coerceAtLeast(1)
     val fraction = { if (dragging) dragFraction else (clock.value.toFloat() / dur).coerceIn(0f, 1f) }
-    val waveActive = isPlaying && !dragging && !LocalReduceMotion.current
+    val waveActive = isPlaying && !dragging && !LocalReduceMotion.current && app.cadence.core.theme.LocalWindowResumed.current
     val amplitude by animateFloatAsState(if (waveActive) 1f else 0f, tween(450), label = "amp")
     val thickness by animateFloatAsState(if (dragging) 1.6f else 1f, spring(0.6f), label = "thick")
     val haptic = rememberHaptic()

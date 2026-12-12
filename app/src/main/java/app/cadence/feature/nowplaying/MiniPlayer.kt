@@ -42,24 +42,41 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.cadence.LocalContainer
 import app.cadence.core.design.Artwork
 import app.cadence.core.design.rememberHaptic
+import app.cadence.core.theme.LocalReduceMotion
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+private data class MiniPlayerSlice(
+    val current: app.cadence.backend.model.TrackInfo?,
+    val isPlaying: Boolean,
+    val durationMs: Long,
+)
 
 /** Floating pill above the navigation bar. Tap or swipe up to expand; swipe sideways to skip. */
 @Composable
 fun MiniPlayer(onExpand: () -> Unit, dragModifier: Modifier, modifier: Modifier = Modifier) {
     val c = LocalContainer.current
-    val state by c.player.state.collectAsStateWithLifecycle()
-    val info = state.current ?: return
-    val clock = rememberPlaybackClock(state.isPlaying, c.player::position)
+    val slice by remember {
+        c.player.state
+            .map { MiniPlayerSlice(it.current, it.isPlaying, it.durationMs) }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        c.player.state.value.let { MiniPlayerSlice(it.current, it.isPlaying, it.durationMs) },
+    )
+    val info = slice.current ?: return
+    val clock = rememberPlaybackClock(slice.isPlaying, c.player::position)
     val shift = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val haptic = rememberHaptic()
+    val reduce = LocalReduceMotion.current
 
     Surface(
         onClick = onExpand,
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        shadowElevation = 6.dp,
+        shadowElevation = if (reduce) 0.dp else 6.dp,
+        tonalElevation = if (reduce) 3.dp else 0.dp,
         modifier = modifier
             .fillMaxWidth()
             // With the side navigation rail (landscape) nothing consumes the bottom inset, so the
@@ -80,8 +97,11 @@ fun MiniPlayer(onExpand: () -> Unit, dragModifier: Modifier, modifier: Modifier 
             },
     ) {
         Column {
+            val rowMod = Modifier.padding(8.dp).let { m ->
+                if (shift.value != 0f) m.graphicsLayer { translationX = shift.value; alpha = 1f - (kotlin.math.abs(shift.value) / 600f) } else m
+            }
             Row(
-                Modifier.padding(8.dp).graphicsLayer { translationX = shift.value; alpha = 1f - (kotlin.math.abs(shift.value) / 600f) },
+                rowMod,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Artwork(info.album.id, info.album.colors, Modifier.size(48.dp), RoundedCornerShape(14.dp), coverUrl = info.album.cover)
@@ -92,12 +112,12 @@ fun MiniPlayer(onExpand: () -> Unit, dragModifier: Modifier, modifier: Modifier 
                 FilledIconButton(
                     onClick = { c.player.togglePlay() },
                     shapes = IconButtonDefaults.shapes(),
-                ) { Icon(if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (state.isPlaying) stringResource(R.string.cd_pause) else stringResource(R.string.cd_play)) }
+                ) { Icon(if (slice.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (slice.isPlaying) stringResource(R.string.cd_pause) else stringResource(R.string.cd_play)) }
                 IconButton(onClick = { c.player.next() }) { Icon(Icons.Rounded.SkipNext, stringResource(R.string.cd_next)) }
             }
             Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                 LinearProgressIndicator(
-                    progress = { (clock.value.toFloat() / state.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                    progress = { (clock.value.toFloat() / slice.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(3.dp),
                     drawStopIndicator = {},
                 )

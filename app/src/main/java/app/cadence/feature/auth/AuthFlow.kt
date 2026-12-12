@@ -192,10 +192,13 @@ private fun AuthLayout(top: @Composable () -> Unit = {}, content: @Composable ()
 /** Brand mark: a slowly turning scalloped shape, the same expressive motif as the play button. */
 @Composable
 private fun Mark(icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    val spin by rememberInfiniteTransition(label = "mark").animateFloat(0f, 360f, infiniteRepeatable(tween(20_000, easing = LinearEasing)), label = "s")
+    val animate = !app.cadence.core.theme.LocalReduceMotion.current && app.cadence.core.theme.LocalWindowResumed.current
+    val spinState = if (animate) {
+        rememberInfiniteTransition(label = "mark").animateFloat(0f, 360f, infiniteRepeatable(tween(20_000, easing = LinearEasing)), label = "s")
+    } else null
     Box(Modifier.size(112.dp), contentAlignment = Alignment.Center) {
         Box(
-            Modifier.size(112.dp).graphicsLayer { rotationZ = spin }
+            Modifier.size(112.dp).graphicsLayer { rotationZ = spinState?.value ?: 0f }
                 .background(MaterialTheme.colorScheme.primaryContainer, MaterialShapes.Cookie9Sided.toShape()),
         )
         Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(44.dp))

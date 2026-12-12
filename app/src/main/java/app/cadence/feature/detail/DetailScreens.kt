@@ -493,10 +493,23 @@ fun PlaylistScreen(id: String) {
         if (!playlist.userCreated) loaded = repo.preparePlaylist(id, forceRefresh = true)
     }
     val own = playlist.userCreated
-    val tracks = when {
+    val baseTracks = when {
         own -> derived
         derived.isNotEmpty() && loaded == null -> derived
         else -> loaded ?: derived
+    }
+    val isFavoriteSongsPlaylist = !own && app.cadence.backend.engine.Mapping.isFavoritePlaylistTitle(playlist.title)
+    val tracks = remember(baseTracks, isFavoriteSongsPlaylist, lib.favorites, lib.unfavorited, revision) {
+        if (!isFavoriteSongsPlaylist) {
+            baseTracks
+        } else {
+            val filtered = baseTracks.filterNot { it.id in lib.unfavorited }
+            val seen = filtered.mapTo(HashSet()) { it.id }
+            val extra = (lib.favorites + repo.favoriteTrackIds)
+                .filter { it !in seen && it !in lib.unfavorited }
+                .mapNotNull(repo::track)
+            extra + filtered
+        }
     }
     val playlistSubtitle = if (own) stringResource(R.string.detail_your_playlist) else playlist.curator.ifBlank { stringResource(R.string.detail_curated) }
     val playlistMeta = "${plural(tracks.size, "song")} · ${if (tracks.isEmpty()) 0 else totalMinutes(tracks)} min"

@@ -85,7 +85,7 @@ class PlayerController(
             val c = MediaController.Builder(context, token).buildAsync().await()
             controller = c
             c.addListener(object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) = sync()
+                override fun onEvents(player: Player, events: Player.Events) = sync(events)
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     _state.value = _state.value.copy(liveNowPlaying = null)
                     if (settings.state.value.listeningHistory) mediaItem?.mediaId?.let { id -> library.update { it.played(id) } }
@@ -388,15 +388,32 @@ class PlayerController(
         return builder.build()
     }
 
-    private fun sync() {
+    private fun sync(events: Player.Events? = null) {
         val c = controller ?: return
-        val queue = (0 until c.mediaItemCount).mapNotNull { repo.track(c.getMediaItemAt(it).mediaId) }
-        val upNext = buildList {
-            val tl = c.currentTimeline
-            if (!tl.isEmpty) {
-                var i = tl.getNextWindowIndex(c.currentMediaItemIndex, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
-                while (i != C.INDEX_UNSET && size < queue.size) { add(i); i = tl.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled) }
+        val prev = _state.value
+        val structureChanged = events == null ||
+            prev.queue.size != c.mediaItemCount ||
+            events.containsAny(
+                Player.EVENT_TIMELINE_CHANGED,
+                Player.EVENT_MEDIA_ITEM_TRANSITION,
+                Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                Player.EVENT_REPEAT_MODE_CHANGED,
+            )
+        val queue = if (structureChanged) {
+            (0 until c.mediaItemCount).mapNotNull { repo.track(c.getMediaItemAt(it).mediaId) }
+        } else {
+            prev.queue
+        }
+        val upNext = if (structureChanged) {
+            buildList {
+                val tl = c.currentTimeline
+                if (!tl.isEmpty) {
+                    var i = tl.getNextWindowIndex(c.currentMediaItemIndex, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
+                    while (i != C.INDEX_UNSET && size < queue.size) { add(i); i = tl.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled) }
+                }
             }
+        } else {
+            prev.upNext
         }
         val current = queue.getOrNull(c.currentMediaItemIndex)
         val live = liveFormat(c.currentTracks)
@@ -406,7 +423,7 @@ class PlayerController(
         } else {
             null
         }
-        _state.value = _state.value.copy(
+        _state.value = prev.copy(
             format = withDeclaredDepth(mergeFormat(live, resolvedHint), tid),
             connected = true,
             queue = queue,
@@ -418,7 +435,7 @@ class PlayerController(
             shuffle = c.shuffleModeEnabled,
             repeat = when (c.repeatMode) { Player.REPEAT_MODE_ONE -> Repeat.One; Player.REPEAT_MODE_ALL -> Repeat.All; else -> Repeat.Off },
         )
-        prefetchUpcomingCovers(queue, upNext)
+        if (structureChanged) prefetchUpcomingCovers(queue, upNext)
     }
 
     /**

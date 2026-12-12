@@ -27,7 +27,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.cadence.LocalContainer
 import app.cadence.state.settings.WaveStyle
 import kotlin.math.exp
@@ -63,9 +66,12 @@ fun WaveformBar(
     val pulse = remember { WavePulse() }
     var frame by remember { mutableLongStateOf(0L) }
     val playingNow by rememberUpdatedState(isPlaying)
-    LaunchedEffect(neon) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(neon, lifecycle) {
         if (!neon) return@LaunchedEffect
-        while (true) withFrameNanos { nanos -> pulse.tick(nanos, hub.levels.value, playingNow); frame = nanos }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) withFrameNanos { nanos -> pulse.tick(nanos, hub.levels.value, playingNow); frame = nanos }
+        }
     }
     val cache = remember { BarCache() }
     var widthPx by remember { mutableFloatStateOf(0f) }

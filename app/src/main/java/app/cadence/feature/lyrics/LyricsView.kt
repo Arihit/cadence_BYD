@@ -374,8 +374,11 @@ private fun wordBox(l: TextLayoutResult, range: IntRange): Rect? {
 /** Three dots that fill one after another across an instrumental break, breathing while they wait. */
 @Composable
 private fun GapDots(progress: () -> Float, color: Color, alignEnd: Boolean) {
-    val breathe by rememberInfiniteTransition(label = "breathe")
-        .animateFloat(0.9f, 1.15f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "b")
+    val animate = !app.cadence.core.theme.LocalReduceMotion.current && app.cadence.core.theme.LocalWindowResumed.current
+    val breatheState = if (animate) {
+        rememberInfiniteTransition(label = "breathe")
+            .animateFloat(0.9f, 1.15f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "b")
+    } else null
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 18.dp),
         horizontalArrangement = if (alignEnd) Arrangement.spacedBy(10.dp, Alignment.End) else Arrangement.spacedBy(10.dp),
@@ -385,6 +388,7 @@ private fun GapDots(progress: () -> Float, color: Color, alignEnd: Boolean) {
                 Modifier
                     .size(14.dp)
                     .graphicsLayer {
+                        val breathe = breatheState?.value ?: 1f
                         val p = progress()
                         val fill = ((p * 3f) - i).coerceIn(0f, 1f)
                         scaleX = breathe * (0.85f + 0.15f * fill)

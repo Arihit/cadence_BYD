@@ -26,6 +26,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import app.cadence.playback.WaveHub
 import kotlin.math.PI
 import kotlin.math.cos
@@ -59,8 +62,11 @@ fun Modifier.neonTube(enabled: Boolean, hub: WaveHub, playing: Boolean, palette:
     var frame by remember { mutableLongStateOf(0L) }
     // The loop starts once; it reads the play state through this so a later play/pause reaches it.
     val isPlaying by rememberUpdatedState(playing)
-    LaunchedEffect(Unit) {
-        while (true) withFrameNanos { nanos -> state.tick(nanos, hub.levels.value, isPlaying); frame = nanos }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) withFrameNanos { nanos -> state.tick(nanos, hub.levels.value, isPlaying); frame = nanos }
+        }
     }
     val colors = remember(palette) { List(3) { palette[it % palette.size.coerceAtLeast(1)] } }
     return this.drawBehind {

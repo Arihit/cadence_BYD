@@ -34,6 +34,19 @@ class MainActivity : ComponentActivity() {
     private val openPlayer = mutableIntStateOf(0)
     private var linkText by mutableStateOf<String?>(null)
     private val linkRequest = mutableIntStateOf(0)
+    private var windowResumed by mutableStateOf(true)
+
+    override fun onResume() {
+        super.onResume()
+        app.cadence.core.theme.AppForeground.resumed = true
+        windowResumed = true
+    }
+
+    override fun onPause() {
+        app.cadence.core.theme.AppForeground.resumed = false
+        windowResumed = false
+        super.onPause()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -77,7 +90,10 @@ class MainActivity : ComponentActivity() {
                     albumArt?.second?.let(ArtworkRenderer::seed)
                 }
             }
-            CompositionLocalProvider(LocalContainer provides container) {
+            CompositionLocalProvider(
+                LocalContainer provides container,
+                app.cadence.core.theme.LocalWindowResumed provides windowResumed,
+            ) {
                 CadenceTheme(settings, seed) {
                     // Signed out (first launch or after Sign Out) -> sign-in flow; signed in -> the app.
                     val session by container.backend.auth.session.collectAsStateWithLifecycle()

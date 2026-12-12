@@ -101,7 +101,9 @@ fun CoverArt(
 private fun VideoCover(uri: String, playing: Boolean, modifier: Modifier) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val windowResumed = app.cadence.core.theme.LocalWindowResumed.current
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    var stoppedForNav by remember(uri) { mutableStateOf(false) }
     var ready by remember(uri) { mutableStateOf(false) }
     val player = remember(uri) {
         val loadControl = DefaultLoadControl.Builder()
@@ -127,14 +129,28 @@ private fun VideoCover(uri: String, playing: Boolean, modifier: Modifier) {
         val listener = object : Player.Listener { override fun onRenderedFirstFrame() { ready = true } }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
+                Lifecycle.Event.ON_START -> {
+                    if (stoppedForNav) {
+                        stoppedForNav = false
+                        player.prepare()
+                    }
+                }
                 Lifecycle.Event.ON_RESUME -> resumed = true
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                Lifecycle.Event.ON_PAUSE -> {
                     resumed = false
-                    // Non-blocking pause only: never call clearVideoSurface() or unmount PlayerSurface
-                    // on ON_STOP, which synchronously blocks the main thread on MediaCodec teardown
-                    // right in the middle of the Android Home exit transition.
                     player.playWhenReady = false
                     player.pause()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    resumed = false
+                    player.playWhenReady = false
+                    player.pause()
+                    // Only release hardware video codec when this route was pushed to the NavHost
+                    // backstack while the app is still in the foreground — never during Home exit.
+                    if (app.cadence.core.theme.AppForeground.resumed) {
+                        stoppedForNav = true
+                        player.stop()
+                    }
                 }
                 else -> Unit
             }
@@ -148,8 +164,8 @@ private fun VideoCover(uri: String, playing: Boolean, modifier: Modifier) {
             player.release()
         }
     }
-    LaunchedEffect(player, playing, resumed) {
-        val shouldPlay = playing && resumed
+    LaunchedEffect(player, playing, resumed, windowResumed) {
+        val shouldPlay = playing && resumed && windowResumed
         player.playWhenReady = shouldPlay
         if (!shouldPlay) player.pause()
     }

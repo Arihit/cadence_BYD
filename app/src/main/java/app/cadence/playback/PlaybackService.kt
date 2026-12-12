@@ -182,17 +182,22 @@ class PlaybackService : MediaSessionService() {
         initialPlayer.shuffleModeEnabled = savedPlayback.shuffleMode
         initialPlayer.repeatMode = sanitizeRepeatMode(savedPlayback.repeatMode)
         activePlayer = initialPlayer
-        secondaryPlayer = buildDeckPlayer(handleAudioFocus = false)
+        deckFactory = ::buildDeckPlayer
         CadenceLog.i("player", "alac=native float=${useFloatOutput(container.settings.state.value)}")
         initialPlayer.addAnalyticsListener(PlaybackLog(applicationContext))
-        secondaryPlayer?.addAnalyticsListener(PlaybackLog(applicationContext))
         val refreshQueueWindow = attachQueueFollower(streams)
+        queueWindowRefresher = refreshQueueWindow
         attachDeckQueueListeners(initialPlayer, refreshQueueWindow)
-        secondaryPlayer?.let { attachDeckQueueListeners(it, refreshQueueWindow) }
-        // The waveform is credited to the position that is audible when a waveform style is active.
+        if (savedPlayback.transitionMode != TransitionMode.Gapless) {
+            ensureSecondaryPlayer()
+        }
+        // The waveform is credited to the position that is audible only while the UI is foregrounded
+        // and a waveform style is active (zero main-thread wakeups in the background).
         scope.launch {
             while (true) {
-                if (container.settings.state.value.waveStyle == app.cadence.state.settings.WaveStyle.Material) {
+                if (!app.cadence.core.theme.AppForeground.resumed ||
+                    container.settings.state.value.waveStyle == app.cadence.state.settings.WaveStyle.Material
+                ) {
                     delay(500)
                     continue
                 }
@@ -239,6 +244,18 @@ class PlaybackService : MediaSessionService() {
 
     @Volatile private var activePlayer: ExoPlayer? = null
     @Volatile private var secondaryPlayer: ExoPlayer? = null
+    private var deckFactory: ((Boolean) -> ExoPlayer)? = null
+    private var queueWindowRefresher: (() -> Unit)? = null
+
+    private fun ensureSecondaryPlayer(): ExoPlayer? {
+        secondaryPlayer?.let { return it }
+        val built = deckFactory?.invoke(false) ?: return null
+        built.skipSilenceEnabled = container.settings.state.value.skipSilence
+        built.addAnalyticsListener(PlaybackLog(applicationContext))
+        queueWindowRefresher?.let { attachDeckQueueListeners(built, it) }
+        secondaryPlayer = built
+        return built
+    }
 
     private data class PlanCacheKey(
         val outId: String,
@@ -283,9 +300,8 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             while (true) {
                 val primary = activePlayer
-                val secondary = secondaryPlayer
-                if (primary == null || secondary == null) {
-                    delay(500)
+                if (primary == null) {
+                    delay(1_000)
                     continue
                 }
                 val settings = container.settings.state.value
@@ -296,7 +312,12 @@ class PlaybackService : MediaSessionService() {
 
                 if (bypassed) {
                     if (overlapping || preCuedForKey != null) resetSecondary(primary)
-                    delay(500)
+                    delay(1_000)
+                    continue
+                }
+                val secondary = ensureSecondaryPlayer()
+                if (secondary == null) {
+                    delay(1_000)
                     continue
                 }
 

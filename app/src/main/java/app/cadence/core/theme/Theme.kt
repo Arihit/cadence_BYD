@@ -61,6 +61,13 @@ private val CadenceTypography = Typography(
 /** Whether the active theme is monochrome; artwork and accents read this to drop color. */
 val LocalMonochrome = staticCompositionLocalOf { false }
 val LocalReduceMotion = staticCompositionLocalOf { false }
+/** False as soon as MainActivity.onPause() runs (e.g. pressing Home), freezing all UI animations immediately. */
+val LocalWindowResumed = androidx.compose.runtime.compositionLocalOf { true }
+
+/** Process-wide foreground flag updated synchronously in MainActivity.onResume / onPause. */
+object AppForeground {
+    @Volatile var resumed: Boolean = true
+}
 
 @Composable
 fun isDark(settings: UserSettings) = when (settings.darkMode) {

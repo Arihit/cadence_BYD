@@ -139,6 +139,7 @@ class AmpEngine(private val cfg: AmpConfig) {
         val headers = linkedMapOf(
             "Authorization" to "Bearer ${cfg.devToken}",
             "Origin" to "https://music.apple.com",
+            "Referer" to "https://music.apple.com/",
             "Accept" to accept,
         )
         if (mediaToken.isNotBlank()) {
@@ -285,16 +286,21 @@ class AmpEngine(private val cfg: AmpConfig) {
         // Apple Music (iOS 17.2+) populates "Favorite Songs" via `/v1/me/favorites` in addition to
         // legacy `/v1/me/ratings`. Always sync library-songs (and any failed PUT) to `/v1/me/favorites`.
         if (value == 1 && (!ok || !trackId.all(Char::isDigit))) {
-            val favPath = favoritesPostPath(trackId)
-            val favSentIn = gate.acquire()
-            val favReply = runCatching {
-                Http.send(ME_BASE + favPath, "POST", "", headers("application/json"))
-            }.onFailure { CadenceLog.i("amp", "FAILED POST $favPath: ${it.javaClass.simpleName}: ${it.message}") }
-                .getOrNull()
-            gate.succeeded(favSentIn)
-            val favOk = favReply != null && favReply.code in 200..299
-            CadenceLog.i("amp", "POST $favPath -> ${favReply?.code}")
-            ok = ok || favOk
+            val favPaths = listOf(favoritesPostPath(trackId), "favorites?ids=$trackId")
+            for (favPath in favPaths) {
+                val favSentIn = gate.acquire()
+                val favReply = runCatching {
+                    Http.send(ME_BASE + favPath, "POST", "", headers("application/json"))
+                }.onFailure { CadenceLog.i("amp", "FAILED POST $favPath: ${it.javaClass.simpleName}: ${it.message}") }
+                    .getOrNull()
+                gate.succeeded(favSentIn)
+                val favOk = favReply != null && favReply.code in 200..299
+                CadenceLog.i("amp", "POST $favPath -> ${favReply?.code}")
+                if (favOk) {
+                    ok = true
+                    break
+                }
+            }
         }
         ok
     }
@@ -567,6 +573,9 @@ object Mapping {
         "喜歡的歌曲",
         "お気に入りの曲",
     )
+
+    fun isFavoritePlaylistTitle(title: String): Boolean =
+        title.trim().lowercase() in favoritePlaylistNames
 
     fun favouritesPlaylistId(data: org.json.JSONArray): String? {
         val rows = (0 until data.length()).mapNotNull(data::optJSONObject)
