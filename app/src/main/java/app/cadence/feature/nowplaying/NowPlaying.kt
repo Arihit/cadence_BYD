@@ -119,15 +119,9 @@ fun NowPlaying(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
             Column(Modifier.fillMaxSize()) {
                 TopBar(info, state.contextTitle, onCollapse)
                 if (wide) {
-                    // Two panes: artwork on the left, sized by the available HEIGHT, and
-                    // title + controls on the right. Lyrics or queue only when the mode asks for
-                    // them: previously the right pane always showed lyrics even in Artwork mode.
+                    // Two panes: title + controls (and lyrics/queue when active) on the left so
+                    // driver-side controls sit closer in LHD car head units, artwork on the right.
                     Row(Modifier.weight(1f)) {
-                        // No width cap: in landscape the artwork is bounded by the pane HEIGHT,
-                        // so it fills its half instead of floating small in the middle.
-                        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                            BigArtwork(info, state.isPlaying, Modifier.sizeIn(maxWidth = 380.dp, maxHeight = 380.dp))
-                        }
                         Column(
                             Modifier.weight(1f).fillMaxHeight(),
                             verticalArrangement = if (mode == PlayerMode.Artwork) Arrangement.Center else Arrangement.Bottom,
@@ -147,6 +141,11 @@ fun NowPlaying(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                                 TitleRow(info)
                                 Controls(mode = mode, onMode = { mode = it }, clock = clock, showVolume = mode == PlayerMode.Artwork)
                             }
+                        }
+                        // No width cap: in landscape the artwork is bounded by the pane HEIGHT,
+                        // so it fills its half instead of floating small in the middle.
+                        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                            BigArtwork(info, state.isPlaying, Modifier.sizeIn(maxWidth = 380.dp, maxHeight = 380.dp))
                         }
                     }
                 } else {
