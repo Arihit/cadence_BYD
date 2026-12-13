@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -57,12 +58,14 @@ import app.cadence.core.design.Artwork
 import app.cadence.core.design.ArtworkRenderer
 import app.cadence.core.design.ListScaffold
 import app.cadence.core.design.LocalNavigator
+import app.cadence.core.design.PlaylistTile
 import app.cadence.core.design.SectionHeader
 import app.cadence.core.design.TileRow
 import app.cadence.core.design.TrackRow
 import app.cadence.backend.model.AudioQuality
 import app.cadence.backend.model.Credit
 import app.cadence.backend.model.Lyrics
+import app.cadence.backend.model.Playlist
 import app.cadence.backend.model.QualityTier
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -153,40 +156,69 @@ fun CreditsScreen(trackId: String) {
     }
 }
 
-/** A browse category: tinted hero, then its albums, artists and songs. */
+/** A browse category: official artwork hero + Apple Music curated playlists, plus matching library/cached content. */
 @Composable
 fun GenreScreen(name: String) {
     val c = LocalContainer.current
     val repo = c.repository
     val nav = LocalNavigator.current
+    val category = repo.browseCategories.find { it.title == name }
+    val curatorId = category?.curatorId
+    val curatedPlaylists by produceState(emptyList<Playlist>(), curatorId) {
+        if (!curatorId.isNullOrBlank()) {
+            value = repo.browseCategoryPlaylists(curatorId)
+        }
+    }
     val albums = repo.albums.filter { it.genre == name }.sortedByDescending { it.year }
     val songs = repo.tracks.filter { it.album.genre == name }
     val artists = albums.map { it.artistId }.distinct().mapNotNull(repo::artist)
-    val colors = albums.firstOrNull()?.colors ?: listOf("#6750A4", "#21005D")
+    val colors = category?.colors ?: albums.firstOrNull()?.colors ?: listOf("#6750A4", "#21005D")
 
     ListScaffold(title = name, showBack = true, showSettings = false) {
         item(key = "hero") {
+            val heroShape = RoundedCornerShape(24.dp)
             Box(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(140.dp).clip(RoundedCornerShape(28.dp))
-                    // palette() always yields three stops; a cover with one colour must not crash the screen.
-                    .background(Brush.linearGradient(ArtworkRenderer.palette(colors).map { Color(it) })),
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .height(160.dp)
+                    .clip(heroShape),
                 contentAlignment = Alignment.BottomStart,
             ) {
+                if (category?.cover != null) {
+                    Artwork("cat-hero-${category.id}", colors, Modifier.fillMaxSize(), heroShape, square = false, coverUrl = category.cover)
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.62f))))
+                } else {
+                    Box(Modifier.fillMaxSize().background(Brush.linearGradient(ArtworkRenderer.palette(colors).map { Color(it) })))
+                }
                 Column(Modifier.padding(20.dp)) {
                     Text(name, style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold), color = Color.White)
-                    Text("${albums.size} albums · ${songs.size} songs", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.85f))
+                    val subtitle = when {
+                        curatedPlaylists.isNotEmpty() -> "${curatedPlaylists.size} playlists" + if (songs.isNotEmpty()) " · ${songs.size} songs" else ""
+                        albums.isNotEmpty() || songs.isNotEmpty() -> "${albums.size} albums · ${songs.size} songs"
+                        else -> ""
+                    }
+                    if (subtitle.isNotEmpty()) {
+                        Text(subtitle, style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.85f))
+                    }
                 }
             }
         }
-        item(key = "play") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = { c.player.play(songs, contextTitle = name) }, shapes = ButtonDefaults.shapes(), modifier = Modifier.weight(1f).height(52.dp)) {
-                    Icon(Icons.Rounded.PlayArrow, null, Modifier.size(ButtonDefaults.IconSize)); Spacer(Modifier.width(ButtonDefaults.IconSpacing)); Text(stringResource(R.string.cd_play))
-                }
-                FilledTonalButton(onClick = { c.player.play(songs, shuffle = true, contextTitle = name) }, shapes = ButtonDefaults.shapes(), modifier = Modifier.weight(1f).height(52.dp)) {
-                    Icon(Icons.Rounded.Shuffle, null, Modifier.size(ButtonDefaults.IconSize)); Spacer(Modifier.width(ButtonDefaults.IconSpacing)); Text(stringResource(R.string.cd_shuffle))
+        if (songs.isNotEmpty()) {
+            item(key = "play") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = { c.player.play(songs, contextTitle = name) }, shapes = ButtonDefaults.shapes(), modifier = Modifier.weight(1f).height(52.dp)) {
+                        Icon(Icons.Rounded.PlayArrow, null, Modifier.size(ButtonDefaults.IconSize)); Spacer(Modifier.width(ButtonDefaults.IconSpacing)); Text(stringResource(R.string.cd_play))
+                    }
+                    FilledTonalButton(onClick = { c.player.play(songs, shuffle = true, contextTitle = name) }, shapes = ButtonDefaults.shapes(), modifier = Modifier.weight(1f).height(52.dp)) {
+                        Icon(Icons.Rounded.Shuffle, null, Modifier.size(ButtonDefaults.IconSize)); Spacer(Modifier.width(ButtonDefaults.IconSpacing)); Text(stringResource(R.string.cd_shuffle))
+                    }
                 }
             }
+        }
+        if (curatedPlaylists.isNotEmpty()) {
+            item(key = "pl-h") { SectionHeader(stringResource(R.string.kind_playlists)) }
+            item(key = "pl") { TileRow(curatedPlaylists, { it.id }) { p -> PlaylistTile(p) { nav.playlist(p.id) } } }
         }
         if (albums.isNotEmpty()) {
             item(key = "al-h") { SectionHeader(stringResource(R.string.detail_albums)) }
@@ -196,8 +228,10 @@ fun GenreScreen(name: String) {
             item(key = "ar-h") { SectionHeader(stringResource(R.string.more_artists)) }
             item(key = "ar") { TileRow(artists, { it.id }) { a -> ArtistAvatar(a) { nav.artist(a.id) } } }
         }
-        item(key = "s-h") { SectionHeader(stringResource(R.string.more_songs)) }
-        items(songs, key = { "s" + it.id }) { t -> TrackRow(t, onClick = { c.player.play(songs, songs.indexOf(t), contextTitle = name) }) }
+        if (songs.isNotEmpty()) {
+            item(key = "s-h") { SectionHeader(stringResource(R.string.more_songs)) }
+            items(songs, key = { "s" + it.id }) { t -> TrackRow(t, onClick = { c.player.play(songs, songs.indexOf(t), contextTitle = name) }) }
+        }
         item(key = "pad") { Box(Modifier.height(24.dp)) }
     }
 }

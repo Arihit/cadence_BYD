@@ -156,6 +156,46 @@ class RealCatalog(
     @Volatile private var homeShelves: List<HomeShelf> = emptyList()
     override val shelves: List<HomeShelf> get() = homeShelves
 
+    @Volatile private var cachedCategories: List<BrowseCategory> = emptyList()
+    @Volatile private var categoriesFetchedThisSession: Boolean = false
+    private val categoriesLoad = kotlinx.coroutines.sync.Mutex()
+    private val categoryPlaylistsCache = java.util.concurrent.ConcurrentHashMap<String, List<Playlist>>()
+    override val browseCategories: List<BrowseCategory> get() = cachedCategories
+
+    override suspend fun prepareBrowseCategories() {
+        if (categoriesFetchedThisSession) return
+        categoriesLoad.withLock {
+            if (categoriesFetchedThisSession) return
+            val html = engine.searchLandingHtml() ?: return
+            val parsed = Mapping.browseCategoriesFromSearchHtml(html)
+            if (parsed.isNotEmpty()) {
+                cachedCategories = parsed
+                categoriesFetchedThisSession = true
+                CadenceLog.i("search", "loaded ${parsed.size} official browse categories")
+                changed()
+                scheduleSave()
+            }
+        }
+    }
+
+    override suspend fun browseCategoryPlaylists(curatorId: String): List<Playlist> {
+        if (curatorId.isBlank()) return emptyList()
+        categoryPlaylistsCache[curatorId]?.let { return it }
+        val data = engine.curatorPlaylists(curatorId)?.optJSONArray("data") ?: return emptyList()
+        val out = ArrayList<Playlist>(data.length())
+        for (i in 0 until data.length()) {
+            val p = data.optJSONObject(i)?.let(Mapping::playlist) ?: continue
+            if (!p.available) continue
+            foundPlaylists[p.id] = foundPlaylists[p.id]?.takeIf { it.trackIds.isNotEmpty() } ?: p
+            out += p
+        }
+        if (out.isNotEmpty()) {
+            categoryPlaylistsCache[curatorId] = out
+            changed()
+        }
+        return out
+    }
+
     private val changes = kotlinx.coroutines.flow.MutableStateFlow(0)
     override val revision: kotlinx.coroutines.flow.StateFlow<Int> get() = changes
     private fun changed() { changes.value = changes.value + 1 }
@@ -388,6 +428,9 @@ class RealCatalog(
             doc.albums.forEach { albumMap[it.id] = it }
             synchronized(playlistsLock) { personalPlaylists = personalPlaylists + doc.playlists }
             account = doc.account
+            if (doc.browseCategories.isNotEmpty() && cachedCategories.isEmpty()) {
+                cachedCategories = doc.browseCategories
+            }
             doc.tracks.forEach { t ->
                 val album = albumMap[t.albumId] ?: return@forEach
                 val artist = artistMap[t.artistId] ?: Artist(t.artistId, ArtistIds.nameOf(t.artistId), "", "#888888")
@@ -411,6 +454,7 @@ class RealCatalog(
                     playlists = personalPlaylists.toList(),
                     account = account,
                     artistBindings = realArtistIds.toMap(),
+                    browseCategories = cachedCategories,
                 )
                 file.parentFile?.mkdirs()
                 file.writeText(json.encodeToString(Catalog.serializer(), doc))

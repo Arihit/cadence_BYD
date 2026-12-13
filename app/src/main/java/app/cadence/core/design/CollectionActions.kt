@@ -216,8 +216,8 @@ fun PlaylistActionSheet(playlist: Playlist, onDismiss: () -> Unit) {
 
     val rows = buildList {
         if (tracks.isNotEmpty()) {
-            add(SheetAction(stringResource(R.string.cd_play), Icons.Rounded.PlayArrow) { act { c.player.play(tracks, 0, contextTitle = playlist.title) } })
-            add(SheetAction(stringResource(R.string.cd_shuffle), Icons.Rounded.Shuffle) { act { c.player.play(tracks.shuffled(), 0, contextTitle = playlist.title) } })
+            add(SheetAction(stringResource(R.string.cd_play), Icons.Rounded.PlayArrow) { act { c.player.play(tracks, 0, contextTitle = playlist.title, contextPlaylistId = playlist.id) } })
+            add(SheetAction(stringResource(R.string.cd_shuffle), Icons.Rounded.Shuffle) { act { c.player.play(tracks.shuffled(), 0, contextTitle = playlist.title, contextPlaylistId = playlist.id) } })
             add(SheetAction(stringResource(R.string.track_play_next), Icons.AutoMirrored.Rounded.PlaylistPlay) { act { tracks.asReversed().forEach { c.player.playNext(it) } } })
             add(SheetAction(stringResource(R.string.track_play_last), Icons.AutoMirrored.Rounded.QueueMusic) { act { tracks.forEach { c.player.addToQueue(it) } } })
             add(SheetAction(stringResource(R.string.cd_download_playlist), Icons.Rounded.Download) { act { enqueueDownloads(tracks, DownloadKind.PLAYLIST, playlist.title) } })

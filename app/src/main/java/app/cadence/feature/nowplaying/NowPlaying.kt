@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.cadence.LocalContainer
@@ -138,7 +139,7 @@ fun NowPlaying(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                             // phone held sideways leaves the pane far shorter than that, which used
                             // to squeeze them until the volume slider and the toolbar were clipped.
                             Column(Modifier.verticalScroll(rememberScrollState())) {
-                                TitleRow(info)
+                                TitleRow(info, state.contextPlaylistId, onCollapse)
                                 Controls(mode = mode, onMode = { mode = it }, clock = clock, showVolume = mode == PlayerMode.Artwork)
                             }
                         }
@@ -157,17 +158,17 @@ fun NowPlaying(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                                         BigArtwork(info, state.isPlaying, art)
                                     }
-                                    TitleRow(info)
+                                    TitleRow(info, state.contextPlaylistId, onCollapse)
                                 }
                                 PlayerMode.Lyrics -> Column(Modifier.fillMaxSize()) {
-                                    CompactHeader(info, art)
+                                    CompactHeader(info, art, state.contextPlaylistId, onCollapse)
                                     LyricsView(
                                         lyrics, c.player::position, state.isPlaying, { c.player.seekTo(it) }, settings,
                                         Modifier.weight(1f),
                                     )
                                 }
                                 PlayerMode.Queue -> Column(Modifier.fillMaxSize()) {
-                                    CompactHeader(info, art)
+                                    CompactHeader(info, art, state.contextPlaylistId, onCollapse)
                                     QueueView(Modifier.weight(1f))
                                 }
                             }
@@ -252,16 +253,56 @@ private fun rememberPlayerTextColors(): PlayerTextColors {
 }
 
 @Composable
-private fun TitleRow(info: TrackInfo) {
-    val c = LocalContainer.current
+private fun PlayerGoToMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    info: TrackInfo,
+    contextPlaylistId: String?,
+    onCollapse: () -> Unit,
+) {
     val nav = LocalNavigator.current
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        offset = DpOffset(0.dp, 4.dp),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.player_go_to_artist)) },
+            leadingIcon = { Icon(Icons.Rounded.Person, null) },
+            onClick = { onDismiss(); onCollapse(); nav.artist(info.artist.id) },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.player_go_to_album)) },
+            leadingIcon = { Icon(Icons.Rounded.Album, null) },
+            onClick = { onDismiss(); onCollapse(); nav.album(info.album.id) },
+        )
+        if (!contextPlaylistId.isNullOrBlank()) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.player_go_to_playlist)) },
+                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null) },
+                onClick = { onDismiss(); onCollapse(); nav.playlist(contextPlaylistId) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TitleRow(info: TrackInfo, contextPlaylistId: String?, onCollapse: () -> Unit) {
+    val c = LocalContainer.current
     val lib by c.library.state.collectAsStateWithLifecycle()
     val revision by c.repository.revision.collectAsStateWithLifecycle()
     @Suppress("UNUSED_EXPRESSION") revision
     val playerState by c.player.state.collectAsStateWithLifecycle()
     val fav = lib.isFavorite(info.id, c.repository.favoriteTrackIds)
+    var goToMenu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = PlayerGutter, end = PlayerGutter - IconInset, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { goToMenu = true },
+        ) {
             val text = rememberPlayerTextColors()
             val allowMarquee = !app.cadence.core.theme.LocalReduceMotion.current && app.cadence.core.theme.LocalWindowResumed.current
             Text(
@@ -272,10 +313,26 @@ private fun TitleRow(info: TrackInfo) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = if (allowMarquee) Modifier.basicMarquee() else Modifier,
             )
-            Text(
-                info.artist.name, style = MaterialTheme.typography.titleMedium, color = text.artist,
-                maxLines = 1, modifier = Modifier.clickable { nav.artist(info.artist.id) },
-            )
+            // Anchor the popup menu to the lower-right of the artist name, matching Apple Music.
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    info.artist.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = text.artist,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box {
+                    PlayerGoToMenu(
+                        expanded = goToMenu,
+                        onDismiss = { goToMenu = false },
+                        info = info,
+                        contextPlaylistId = contextPlaylistId,
+                        onCollapse = onCollapse,
+                    )
+                }
+            }
         }
         FavoriteButton(fav) {
             val next = !fav
@@ -298,12 +355,19 @@ private fun FavoriteButton(fav: Boolean, onToggle: () -> Unit) {
 }
 
 @Composable
-private fun CompactHeader(info: TrackInfo, artModifier: Modifier) {
+private fun CompactHeader(info: TrackInfo, artModifier: Modifier, contextPlaylistId: String?, onCollapse: () -> Unit) {
     val c = LocalContainer.current
     val lib by c.library.state.collectAsStateWithLifecycle()
+    var goToMenu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = PlayerGutter, end = PlayerGutter - IconInset, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(artModifier.size(64.dp)) { Artwork(info.album.id, info.album.colors, Modifier.size(64.dp), RoundedCornerShape(14.dp), coverUrl = info.album.cover) }
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(horizontal = 14.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { goToMenu = true },
+        ) {
             val text = rememberPlayerTextColors()
             val allowMarquee = !app.cadence.core.theme.LocalReduceMotion.current && app.cadence.core.theme.LocalWindowResumed.current
             Text(
@@ -314,7 +378,25 @@ private fun CompactHeader(info: TrackInfo, artModifier: Modifier) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = if (allowMarquee) Modifier.basicMarquee() else Modifier,
             )
-            Text(info.artist.name, style = MaterialTheme.typography.bodyMedium, color = text.artist, maxLines = 1)
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    info.artist.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = text.artist,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box {
+                    PlayerGoToMenu(
+                        expanded = goToMenu,
+                        onDismiss = { goToMenu = false },
+                        info = info,
+                        contextPlaylistId = contextPlaylistId,
+                        onCollapse = onCollapse,
+                    )
+                }
+            }
         }
         val revision by c.repository.revision.collectAsStateWithLifecycle()
         @Suppress("UNUSED_EXPRESSION") revision

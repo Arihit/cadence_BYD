@@ -133,6 +133,16 @@ data class Playlist(
     val stationKind: String? = null,
 )
 
+/** One official Apple Music browse category shown on Search ("粤语流行", "C-Pop", "R&B", ...). */
+@Serializable
+data class BrowseCategory(
+    val id: String,
+    val title: String,
+    val curatorId: String? = null,
+    val cover: String? = null,
+    val colors: List<String> = listOf("#6750A4", "#21005D"),
+)
+
 /** The whole catalog in one document: what the real catalogue caches on disk. */
 @Serializable
 data class Catalog(
@@ -144,6 +154,8 @@ data class Catalog(
     val account: AccountLibrary = AccountLibrary(),
     /** Which catalogue artist owns each artist display id (first binding wins); empty in older snapshots. */
     val artistBindings: Map<String, String> = emptyMap(),
+    /** Official Apple Music Search browse categories with artwork; empty in older snapshots. */
+    val browseCategories: List<BrowseCategory> = emptyList(),
 )
 
 /**

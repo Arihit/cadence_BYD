@@ -112,16 +112,16 @@ import androidx.compose.foundation.background
 import app.cadence.backend.model.TrackInfo
 
 @Composable
-private fun PlayShuffleRow(tracks: List<TrackInfo>, contextTitle: String) {
+private fun PlayShuffleRow(tracks: List<TrackInfo>, contextTitle: String, contextPlaylistId: String? = null) {
     val p = LocalContainer.current.player
     val hasPlayable = tracks.any { it.track.available }
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Button(
-            onClick = { p.play(tracks, contextTitle = contextTitle) }, enabled = hasPlayable,
+            onClick = { p.play(tracks, contextTitle = contextTitle, contextPlaylistId = contextPlaylistId) }, enabled = hasPlayable,
             shapes = ButtonDefaults.shapes(), modifier = Modifier.weight(1f).height(56.dp),
         ) { Icon(Icons.Rounded.PlayArrow, null, Modifier.size(ButtonDefaults.IconSize)); Spacer(Modifier.width(ButtonDefaults.IconSpacing)); Text(stringResource(R.string.cd_play), style = MaterialTheme.typography.titleMedium) }
         FilledTonalButton(
-            onClick = { p.play(tracks, shuffle = true, contextTitle = contextTitle) }, enabled = hasPlayable,
+            onClick = { p.play(tracks, shuffle = true, contextTitle = contextTitle, contextPlaylistId = contextPlaylistId) }, enabled = hasPlayable,
             shapes = ButtonDefaults.shapes(), modifier = Modifier.weight(1f).height(56.dp),
         ) { Icon(Icons.Rounded.Shuffle, null, Modifier.size(ButtonDefaults.IconSize)); Spacer(Modifier.width(ButtonDefaults.IconSpacing)); Text(stringResource(R.string.cd_shuffle), style = MaterialTheme.typography.titleMedium) }
     }
@@ -579,7 +579,7 @@ fun PlaylistScreen(id: String) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 4.dp),
             )
         }
-        item(key = "play") { PlayShuffleRow(tracks, playlist.title) }
+        item(key = "play") { PlayShuffleRow(tracks, playlist.title, contextPlaylistId = playlist.id) }
         if (own && tracks.size > 1) item(key = "hint") {
             Text(
                 stringResource(R.string.detail_reorder_hint), style = MaterialTheme.typography.labelMedium,
@@ -597,7 +597,7 @@ fun PlaylistScreen(id: String) {
             val t = tracks.getOrNull(at) ?: return@itemsIndexed
             val rowAnim = if (own && !app.cadence.core.theme.LocalReduceMotion.current) Modifier.animateItem() else Modifier
             TrackRow(
-                t, onClick = { c.player.play(tracks, at, contextTitle = playlist.title) },
+                t, onClick = { c.player.play(tracks, at, contextTitle = playlist.title, contextPlaylistId = playlist.id) },
                 modifier = Modifier
                     .height(PLAYLIST_ROW)
                     .reorderItem(reorder, i, rowAnim)

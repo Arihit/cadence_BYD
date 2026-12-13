@@ -60,6 +60,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -68,6 +69,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -240,11 +242,18 @@ private fun SearchField(
     )
 }
 
-/** Browse grid: each genre is a tinted card with its own generated art, opening the genre page. */
+/** Browse grid: official Apple Music category artwork tiles, falling back to cached album genres offline. */
 @Composable
 private fun Categories(c: AppContainer, nav: Navigator) {
     val repo = c.repository
-    val genres = repo.albums.map { it.genre }.distinct()
+    val revision by repo.revision.collectAsStateWithLifecycle()
+    @Suppress("UNUSED_EXPRESSION") revision
+    LaunchedEffect(repo) { repo.prepareBrowseCategories() }
+    val official = repo.browseCategories
+    val fallbackGenres = remember(official, revision) {
+        if (official.isNotEmpty()) emptyList() else repo.albums.map { it.genre }.distinct()
+    }
+    val cardShape = RoundedCornerShape(16.dp)
     LazyVerticalGrid(
         columns = GridCells.Adaptive(160.dp),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = LocalBottomInset.current + 16.dp),
@@ -253,12 +262,63 @@ private fun Categories(c: AppContainer, nav: Navigator) {
         modifier = Modifier.fillMaxSize(),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader(stringResource(R.string.search_browse_categories), inset = 4.dp) }
-        items(genres) { g ->
-            val colors = repo.albums.first { it.genre == g }.colors
-            Box(Modifier.fillMaxWidth().aspectRatio(1.5f).clickable { nav.genre(g) }.background(Color.Transparent, RoundedCornerShape(20.dp))) {
-                Artwork("genre-$g", colors, Modifier.fillMaxSize(), RoundedCornerShape(20.dp), square = false)
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.55f)), RoundedCornerShape(20.dp)))
-                Text(g, style = MaterialTheme.typography.titleLarge, color = Color.White, modifier = Modifier.align(Alignment.BottomStart).padding(14.dp))
+        if (official.isNotEmpty()) {
+            items(official, key = { it.id }, contentType = { "category" }) { cat ->
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1.5f)
+                        .clip(cardShape)
+                        .clickable { nav.genre(cat.title) },
+                ) {
+                    Artwork(
+                        key = "cat-${cat.id}",
+                        colors = cat.colors,
+                        modifier = Modifier.fillMaxSize(),
+                        shape = cardShape,
+                        square = false,
+                        coverUrl = cat.cover,
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.58f))),
+                    )
+                    Text(
+                        cat.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
+                    )
+                }
+            }
+        } else {
+            items(fallbackGenres, key = { it }, contentType = { "genre" }) { g ->
+                val colors = repo.albums.first { it.genre == g }.colors
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1.5f)
+                        .clip(cardShape)
+                        .clickable { nav.genre(g) },
+                ) {
+                    Artwork("genre-$g", colors, Modifier.fillMaxSize(), cardShape, square = false)
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.55f))),
+                    )
+                    Text(
+                        g,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
+                    )
+                }
             }
         }
     }

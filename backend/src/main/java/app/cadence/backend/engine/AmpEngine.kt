@@ -413,6 +413,26 @@ class AmpEngine(private val cfg: AmpConfig) {
 
     suspend fun artistAlbums(artistId: String): JSONObject? =
         get("artists/$artistId/albums?limit=25&extend=extendedAssetUrls")
+
+    /** Official playlists for a Search browse category (`apple-curators/{id}`). */
+    suspend fun curatorPlaylists(curatorId: String): JSONObject? =
+        get("apple-curators/$curatorId/playlists?limit=25")
+
+    /** Public Apple Music Search page HTML containing official localized browse categories & artwork. */
+    suspend fun searchLandingHtml(): String? = withContext(Dispatchers.IO) {
+        val sf = storefrontNow()
+        val url = "https://music.apple.com/$sf/search"
+        val headers = mapOf(
+            "User-Agent" to "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            "Accept" to "text/html,application/xhtml+xml",
+            "Accept-Language" to cfg.language,
+        )
+        runCatching { Http.get(url, headers) }
+            .onFailure { CadenceLog.i("amp", "FAILED searchLandingHtml: ${it.javaClass.simpleName}: ${it.message}") }
+            .getOrNull()
+            ?.takeIf { it.code in 200..299 }
+            ?.body
+    }
 }
 
 /** Apple artwork is served from a `{w}x{h}` template; keep it and substitute per use. */
@@ -634,6 +654,67 @@ object Mapping {
             available = isAvailable(attrs),
             stationKind = attrs.optString("kind").takeIf { it.isNotBlank() },
         )
+    }
+
+    private val SERVER_DATA_SCRIPT =
+        Regex("""<script[^>]*id="serialized-server-data"[^>]*>(.*?)</script>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+
+    /**
+     * Parses Apple Music's official Search Browse Categories (`browse-category-bricks`) from the
+     * `serialized-server-data` JSON embedded in `https://music.apple.com/{sf}/search`.
+     */
+    fun browseCategoriesFromSearchHtml(html: String): List<BrowseCategory> {
+        val rawJson = SERVER_DATA_SCRIPT.find(html)?.groupValues?.getOrNull(1)?.trim()
+            ?: html.trim().takeIf { it.startsWith("{") }
+            ?: return emptyList()
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val pages = root.optJSONArray("data") ?: return emptyList()
+        val out = ArrayList<BrowseCategory>()
+        val seen = HashSet<String>()
+        for (p in 0 until pages.length()) {
+            val sections = pages.optJSONObject(p)?.optJSONObject("data")?.optJSONArray("sections") ?: continue
+            for (s in 0 until sections.length()) {
+                val sec = sections.optJSONObject(s) ?: continue
+                val secId = sec.optString("id")
+                val items = sec.optJSONArray("items") ?: continue
+                if (items.length() == 0) continue
+                if (!secId.startsWith("browse-category", ignoreCase = true) &&
+                    items.optJSONObject(0)?.optJSONObject("artwork")?.optJSONObject("dictionary") == null
+                ) continue
+                for (i in 0 until items.length()) {
+                    val item = items.optJSONObject(i) ?: continue
+                    val title = item.optString("title").trim()
+                    if (title.isEmpty()) continue
+                    val cd = item.optJSONObject("contentDescriptor")
+                    val kind = cd?.optString("kind").orEmpty()
+                    val adamId = cd?.optJSONObject("identifiers")?.optString("storeAdamID")?.takeIf { it.isNotBlank() }
+                    if (kind != "appleCurator" || adamId == null) continue
+                    val dedupeKey = "$adamId|$title"
+                    if (!seen.add(dedupeKey)) continue
+                    val dict = item.optJSONObject("artwork")?.optJSONObject("dictionary")
+                    val tpl = dict?.optString("url")?.takeIf { it.isNotBlank() }
+                    val cover = tpl?.replace("{w}x{h}{c}.{f}", "900x600sr.jpg")
+                        ?.replace("{w}x{h}", "900x600")
+                    val colors = ArtworkPalette.themeColors(
+                        listOf(
+                            dict?.optString("bgColor"),
+                            dict?.optString("textColor1"),
+                            dict?.optString("textColor2"),
+                            dict?.optString("textColor3"),
+                            dict?.optString("textColor4"),
+                        ),
+                    )
+                    out += BrowseCategory(
+                        id = adamId,
+                        title = title,
+                        curatorId = adamId,
+                        cover = cover,
+                        colors = colors,
+                    )
+                }
+            }
+        }
+        return out
     }
 
     /**

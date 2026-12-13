@@ -33,6 +33,20 @@ object CoverCache {
     }
 
     /**
+     * Source download URL for the disk cache: upgrades square covers (`w == h`) to [squareSize],
+     * while preserving non-square editorial banners (e.g. `900x600sr.jpg`) so their landscape
+     * framing is not cropped into a square.
+     */
+    fun sourceDownloadUrl(url: String, squareSize: Int = 1024): String {
+        val cut = url.indexOfAny(charArrayOf('?', '#'))
+        val base = if (cut >= 0) url.substring(0, cut) else url
+        val token = ARTWORK_SIZE_TOKEN.findAll(base).lastOrNull() ?: return url
+        val dims = token.value.split('x')
+        if (dims.size == 2 && dims[0] != dims[1]) return url
+        return coverAtSize(url, "${squareSize}x$squareSize") ?: url
+    }
+
+    /**
      * Size- and signature-independent identity of a cover URL so every size and signed refresh of
      * the same Apple cover shares one disk and memory cache entry.
      *

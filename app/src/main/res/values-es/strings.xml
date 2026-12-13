@@ -829,4 +829,7 @@
     <string name="link_not_found">No se encontró en Apple Music</string>
     <string name="link_unsupported">Cadence aún no puede abrir este tipo de enlace</string>
     <string name="radio_for_you">Emisoras para ti</string>
+    <string name="player_go_to_artist">Ir al artista</string>
+    <string name="player_go_to_album">Ir al álbum</string>
+    <string name="player_go_to_playlist">Ir a la playlist</string>
 </resources>

@@ -815,4 +815,7 @@
     <string name="link_not_found">在 Apple Music 上未找到该内容</string>
     <string name="link_unsupported">Cadence 暂不支持打开此类链接</string>
     <string name="radio_for_you">为你推荐的电台</string>
+    <string name="player_go_to_artist">前往歌手</string>
+    <string name="player_go_to_album">前往专辑</string>
+    <string name="player_go_to_playlist">前往播放列表</string>
 </resources>

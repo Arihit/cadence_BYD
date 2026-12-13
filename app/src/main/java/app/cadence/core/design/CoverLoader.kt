@@ -121,7 +121,7 @@ private object CoverStore {
     private val RETRY_DELAYS_MS = longArrayOf(400L, 1200L)
 
     private suspend fun downloadSource(appContext: Context, url: String, dest: File) {
-        val src = coverAtSize(url, "${SOURCE_SIZE}x$SOURCE_SIZE") ?: url
+        val src = CoverCache.sourceDownloadUrl(url, SOURCE_SIZE)
         var sawTransient = false
         for (attempt in 0..RETRY_DELAYS_MS.size) {
             try {

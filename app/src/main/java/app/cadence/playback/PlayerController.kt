@@ -57,6 +57,8 @@ data class PlayerState(
     val shuffle: Boolean = false,
     val repeat: Repeat = Repeat.Off,
     val contextTitle: String? = null,
+    /** Playlist id when the current queue was started from a playlist (for "Go to playlist"). */
+    val contextPlaylistId: String? = null,
     val sleepAtMs: Long? = null,
     /** First queue index that autoplay appended (shown under an "Autoplay" divider), or -1. */
     val autoplayFrom: Int = -1,
@@ -127,8 +129,14 @@ class PlayerController(
     /** Current position, read on demand (the lyrics view polls this every frame). */
     fun position(): Long = controller?.currentPosition ?: 0L
 
-    fun play(tracks: List<TrackInfo>, startIndex: Int = 0, shuffle: Boolean? = null, contextTitle: String? = null) {
-        startQueue(tracks, startIndex, shuffle, contextTitle, isStation = false)
+    fun play(
+        tracks: List<TrackInfo>,
+        startIndex: Int = 0,
+        shuffle: Boolean? = null,
+        contextTitle: String? = null,
+        contextPlaylistId: String? = null,
+    ) {
+        startQueue(tracks, startIndex, shuffle, contextTitle, contextPlaylistId, isStation = false)
     }
 
     private fun startQueue(
@@ -136,6 +144,7 @@ class PlayerController(
         startIndex: Int = 0,
         shuffle: Boolean? = null,
         contextTitle: String? = null,
+        contextPlaylistId: String? = null,
         isStation: Boolean = false,
     ) {
         val c = controller ?: return
@@ -148,6 +157,7 @@ class PlayerController(
         stationFeedId = null
         _state.value = _state.value.copy(
             contextTitle = contextTitle,
+            contextPlaylistId = contextPlaylistId,
             autoplayFrom = if (isStation && playable.size > 1) 1 else -1,
         )
         val effectiveShuffle = resolveShuffleForQueue(
@@ -540,7 +550,16 @@ class PlayerController(
         val ids = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId }
         val idx = c.currentMediaItemIndex
         val pos = c.currentPosition
-        library.update { it.copy(lastQueue = ids, lastIndex = idx, lastPositionMs = pos) }
+        val st = _state.value
+        library.update {
+            it.copy(
+                lastQueue = ids,
+                lastIndex = idx,
+                lastPositionMs = pos,
+                lastContextTitle = st.contextTitle,
+                lastContextPlaylistId = st.contextPlaylistId,
+            )
+        }
     }
 
     private fun restoreIfIdle(c: MediaController) {
@@ -553,6 +572,10 @@ class PlayerController(
         val lib = library.state.value
         val tracks = lib.lastQueue.mapNotNull(repo::track)
         if (tracks.isEmpty()) return
+        _state.value = _state.value.copy(
+            contextTitle = lib.lastContextTitle,
+            contextPlaylistId = lib.lastContextPlaylistId,
+        )
         // Not prepared here: preparing a streamed track starts downloading it, and reopening the
         // app should not spend mobile data. Playback prepares it (see [togglePlay]).
         c.setMediaItems(tracks.map(::item), lib.lastIndex.coerceIn(0, tracks.lastIndex), lib.lastPositionMs)

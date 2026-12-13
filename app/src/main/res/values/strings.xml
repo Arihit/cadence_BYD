@@ -831,4 +831,7 @@
     <string name="link_not_found">Couldn\'t find that on Apple Music</string>
     <string name="link_unsupported">Cadence can\'t open this kind of link yet</string>
     <string name="radio_for_you">Stations for you</string>
+    <string name="player_go_to_artist">Go to artist</string>
+    <string name="player_go_to_album">Go to album</string>
+    <string name="player_go_to_playlist">Go to playlist</string>
 </resources>

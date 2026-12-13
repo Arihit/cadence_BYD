@@ -1,6 +1,7 @@
 package app.cadence.backend.api
 
 import app.cadence.backend.model.AlacCheckReport
+import app.cadence.backend.model.BrowseCategory
 import app.cadence.backend.model.HomeShelf
 import app.cadence.backend.model.Album
 import app.cadence.backend.model.Artist
@@ -106,6 +107,15 @@ interface MusicRepository {
 
     /** Editorial playlists featuring the artist. */
     fun artistPlaylists(artistId: String): List<Playlist> = emptyList()
+
+    /** Official Apple Music browse categories (with editorial artwork) for the Search tab. */
+    val browseCategories: List<BrowseCategory> get() = emptyList()
+
+    /** Loads official browse categories once per session; no-op by default. */
+    suspend fun prepareBrowseCategories() {}
+
+    /** Curated playlists belonging to an Apple Music browse category (`apple-curators/{id}`). */
+    suspend fun browseCategoryPlaylists(curatorId: String): List<Playlist> = emptyList()
 
     /** The signed-in account's own playlists (profile), newest state from the last sync. */
     val libraryPlaylists: List<Playlist> get() = emptyList()

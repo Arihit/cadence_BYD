@@ -47,6 +47,8 @@ data class UserLibrary(
     val lastQueue: List<String> = emptyList(),
     val lastIndex: Int = 0,
     val lastPositionMs: Long = 0,
+    val lastContextTitle: String? = null,
+    val lastContextPlaylistId: String? = null,
     /**
      * Songs favourited on the Apple account that the user un-favourited in the app. Apple is not
      * told (there is no write endpoint for this token); the app stops showing them as favourites.

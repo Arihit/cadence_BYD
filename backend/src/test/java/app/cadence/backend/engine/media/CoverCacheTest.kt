@@ -47,4 +47,15 @@ class CoverCacheTest {
         val signed = "https://store-033.blobstore.apple.com/sq-mq-us-033-000002/4b/94/44/uuid/image?sig=12x34&exp=999"
         assertEquals(signed, CoverCache.coverAtSize(signed, "1024x1024"))
     }
+
+    @Test
+    fun sourceDownloadUrlUpgradesSquareCoversAndPreservesLandscapeBanners() {
+        val square = "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/48/ea/25/cover.jpg/300x300bb.jpg"
+        assertEquals(
+            "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/48/ea/25/cover.jpg/1024x1024bb.jpg",
+            CoverCache.sourceDownloadUrl(square, 1024),
+        )
+        val banner = "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/c9/4e/63/banner.png/900x600sr.jpg"
+        assertEquals(banner, CoverCache.sourceDownloadUrl(banner, 1024))
+    }
 }
