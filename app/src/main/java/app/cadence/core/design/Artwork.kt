@@ -124,13 +124,9 @@ object ArtworkRenderer {
  * Settings. These helpers rewrite the actual last size token instead, so they work whatever the
  * resolved size is (and are a no-op for procedural covers that have no token).
  */
-private val ARTWORK_SIZE_TOKEN = Regex("""\d{2,5}x\d{2,5}""")
-
 /** Rewrites a resolved Apple artwork URL to [size] (e.g. "900x900" or the "{w}x{h}" template). */
-fun coverAtSize(url: String?, size: String): String? = url?.let { u ->
-    val token = ARTWORK_SIZE_TOKEN.findAll(u).lastOrNull() ?: return u
-    u.substring(0, token.range.first) + size + u.substring(token.range.last + 1)
-}
+fun coverAtSize(url: String?, size: String): String? =
+    app.cadence.backend.engine.media.CoverCache.coverAtSize(url, size)
 
 /** The `{w}x{h}` template for a resolved cover, so downloads can embed the size chosen in Settings. */
 fun coverTemplate(url: String?): String? = coverAtSize(url, "{w}x{h}")

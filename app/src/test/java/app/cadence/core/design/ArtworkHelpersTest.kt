@@ -37,6 +37,9 @@ class ArtworkHelpersTest {
         assertNull(hiResCover(null))
         assertNull(coverTemplate(null))
         assertEquals("", coverTemplate(""))
+        val signedBlob = "https://store-033.blobstore.apple.com/sq-mq-us-033-000002/4b/94/44/uuid/image?a=12x34&e=999"
+        assertEquals(signedBlob, hiResCover(signedBlob))
+        assertEquals(signedBlob, coverTemplate(signedBlob))
     }
 
     @Test fun release_date_line_formats_or_falls_back() {

@@ -130,15 +130,16 @@ private val paletteCache = LruCache<String, CoverPalette.Result>(64)
  */
 suspend fun prefetchCover(context: Context, coverUrl: String?) {
     val url = coverUrl ?: return
+    val key = coverId(url)
     loadCoverBitmap(context, url, 512) // downloads the shared source + warms a display bucket
-    if (paletteCache.get(url) != null) return
+    if (paletteCache.get(key) != null) return
     val bitmap = loadCoverBitmap(context, url, 128) ?: return
     val palette = withContext(Dispatchers.Default) {
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         CoverPalette.of(pixels, bitmap.width, bitmap.height)
     }
-    paletteCache.put(url, palette)
+    paletteCache.put(key, palette)
 }
 
 /**
@@ -148,17 +149,18 @@ suspend fun prefetchCover(context: Context, coverUrl: String?) {
  */
 @Composable
 fun rememberCoverPalette(coverUrl: String?): CoverPalette.Result? {
+    val key = androidx.compose.runtime.remember(coverUrl) { coverUrl?.let(::coverId) }
     val bitmap = rememberCover(coverUrl, targetPx = 128)
-    val result by produceState(coverUrl?.let(paletteCache::get), coverUrl, bitmap) {
-        val url = coverUrl ?: return@produceState
-        paletteCache.get(url)?.let { value = it; return@produceState }
+    val result by produceState(key?.let(paletteCache::get), key, bitmap) {
+        val k = key ?: return@produceState
+        paletteCache.get(k)?.let { value = it; return@produceState }
         val image = bitmap ?: return@produceState
         value = withContext(Dispatchers.Default) {
             val b = image.asAndroidBitmap()
             val pixels = IntArray(b.width * b.height)
             b.getPixels(pixels, 0, b.width, 0, 0, b.width, b.height)
             CoverPalette.of(pixels, b.width, b.height)
-        }.also { paletteCache.put(url, it) }
+        }.also { paletteCache.put(k, it) }
     }
     return result
 }

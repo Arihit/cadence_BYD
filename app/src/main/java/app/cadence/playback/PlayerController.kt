@@ -17,9 +17,13 @@ import app.cadence.backend.model.AudioQuality
 import app.cadence.backend.api.RecommendationService
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import app.cadence.backend.engine.media.CoverCache
 import app.cadence.core.design.ArtworkRenderer
 import app.cadence.core.design.coverAtSize
+import app.cadence.core.design.notifyCoverSeeded
 import app.cadence.core.design.prefetchCover
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import app.cadence.state.JsonStore
 import app.cadence.backend.api.MusicRepository
 import app.cadence.state.library.UserLibrary
@@ -435,20 +439,48 @@ class PlayerController(
             shuffle = c.shuffleModeEnabled,
             repeat = when (c.repeatMode) { Player.REPEAT_MODE_ONE -> Repeat.One; Player.REPEAT_MODE_ALL -> Repeat.All; else -> Repeat.Off },
         )
-        if (structureChanged) prefetchUpcomingCovers(queue, upNext)
+        if (structureChanged) prefetchUpcomingCovers(current, queue, upNext)
     }
 
     /**
-     * Warm the next couple of upcoming tracks' covers (source download + display bucket + neon
-     * palette) so skipping to them shows art immediately and the skip animation isn't competing with
-     * a decode. Guarded by the upcoming set so the per-frame syncs don't relaunch it.
+     * Warm the current and next couple of upcoming tracks' covers (seeding from any already-downloaded
+     * local audio file first so offline/uploaded tracks show immediately without hitting slow cloud
+     * blobstore endpoints, then warming the display bucket and neon palette). Guarded by normalized
+     * cover IDs so signed URL refreshes or per-frame syncs don't relaunch it.
      */
     private var prefetchedCovers: Set<String> = emptySet()
-    private fun prefetchUpcomingCovers(queue: List<TrackInfo>, upNext: List<Int>) {
-        val urls = upNext.take(2).mapNotNull { queue.getOrNull(it)?.album?.cover }.toSet()
-        if (urls.isEmpty() || urls == prefetchedCovers) return
-        prefetchedCovers = urls
-        scope.launch { urls.forEach { runCatching { prefetchCover(context, it) } } }
+    private fun prefetchUpcomingCovers(current: TrackInfo?, queue: List<TrackInfo>, upNext: List<Int>) {
+        val tracks = buildList {
+            if (current != null) add(current)
+            upNext.take(2).mapNotNullTo(this) { queue.getOrNull(it) }
+        }
+        val unique = linkedMapOf<String, TrackInfo>()
+        for (t in tracks) {
+            val url = t.album.cover ?: continue
+            unique.putIfAbsent(CoverCache.coverId(url), t)
+        }
+        val ids = unique.keys.toSet()
+        if (ids.isEmpty() || ids == prefetchedCovers) return
+        prefetchedCovers = ids
+        scope.launch {
+            unique.values.forEach { t ->
+                val url = t.album.cover ?: return@forEach
+                runCatching {
+                    val seeded = withContext(Dispatchers.IO) {
+                        LocalDownloadedMedia.seedCoverFromLocalAudio(
+                            context = context,
+                            trackId = t.id,
+                            title = t.track.title,
+                            artist = t.artist.name,
+                            album = t.album.title,
+                            coverUrl = url,
+                        )
+                    }
+                    if (seeded) notifyCoverSeeded()
+                    prefetchCover(context, url)
+                }
+            }
+        }
     }
 
     /** Reads the selected audio track's Format. Lossless decoders report bit depth via pcmEncoding. */

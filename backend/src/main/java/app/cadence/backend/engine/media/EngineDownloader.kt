@@ -502,6 +502,10 @@ object EngineDownloader {
             )
         }
         val coverBytes = staged.tags.second
+        if (coverBytes != null && coverBytes.isNotEmpty()) {
+            val artworkUrl = staged.album.artworkTemplate ?: staged.track.artworkTemplate ?: staged.item.artworkTemplate
+            CoverCache.seedCoverBytes(context, artworkUrl, coverBytes)
+        }
         if (staged.settings.saveCoverFile && coverBytes != null && coverBytes.isNotEmpty()) {
             val ext = if (staged.tags.third?.contains("png", ignoreCase = true) == true) "png" else staged.settings.artworkFormat
             TrackPublisher.publishCoverIfAbsent(

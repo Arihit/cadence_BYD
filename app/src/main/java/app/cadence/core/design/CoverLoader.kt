@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import app.cadence.backend.engine.CadenceLog
 import app.cadence.backend.engine.media.CdnHttp
+import app.cadence.backend.engine.media.CoverCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -28,6 +29,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -73,6 +75,10 @@ private object CoverStore {
 
     fun cached(id: String, targetPx: Int): ImageBitmap? = mem.get("$id@${bucketFor(targetPx)}")?.image
 
+    fun notifySeeded() {
+        _networkEpoch.value += 1L
+    }
+
     suspend fun load(context: Context, url: String, targetPx: Int): Bitmap? = loadEntry(context, url, targetPx)?.bitmap
 
     suspend fun loadImage(context: Context, url: String, targetPx: Int): ImageBitmap? = loadEntry(context, url, targetPx)?.image
@@ -109,10 +115,8 @@ private object CoverStore {
         }
     }
 
-    private fun sourceFile(context: Context, id: String): File {
-        val dir = File(context.cacheDir, "covers").apply { mkdirs() }
-        return File(dir, Integer.toHexString(id.hashCode()) + ".jpg")
-    }
+    private fun sourceFile(context: Context, id: String): File =
+        CoverCache.sourceFileForId(context, id)
 
     private val RETRY_DELAYS_MS = longArrayOf(400L, 1200L)
 
@@ -122,7 +126,10 @@ private object CoverStore {
         for (attempt in 0..RETRY_DELAYS_MS.size) {
             try {
                 val code = CdnHttp.downloadToFile(src, dest)
-                if (code in 200..299) return
+                if (code in 200..299) {
+                    CoverCache.trimCacheOnce(appContext)
+                    return
+                }
                 val msg = "$code $src"
                 if (isTransientHttpStatus(code) && attempt < RETRY_DELAYS_MS.size) {
                     sawTransient = true
@@ -192,14 +199,20 @@ fun rememberCover(coverUrl: String?, targetPx: Int = 512): ImageBitmap? {
 suspend fun loadCoverBitmap(context: Context, coverUrl: String, targetPx: Int): Bitmap? =
     CoverStore.load(context.applicationContext, coverUrl, targetPx)
 
-/** The size-independent identity of an Apple cover URL, so every size shares one download/cache. */
-private fun coverId(url: String): String = coverAtSize(url, "src") ?: url
+/** Signals open screens to re-check disk cache after local artwork has been seeded offline. */
+fun notifyCoverSeeded() {
+    CoverStore.notifySeeded()
+}
+
+/** The size- and signature-independent identity of an Apple cover URL, so every size and refresh shares one cache entry. */
+internal fun coverId(url: String): String = CoverCache.coverId(url)
 
 internal fun isTransientHttpStatus(code: Int): Boolean = code == 429 || code in 500..599
 
 internal fun isTransientNetworkError(t: Throwable): Boolean = when (t) {
     is UnknownHostException,
     is SocketTimeoutException,
+    is InterruptedIOException,
     is ConnectException,
     is SSLException -> true
     is IOException -> t.cause?.let(::isTransientNetworkError) ?: false

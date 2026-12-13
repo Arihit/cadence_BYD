@@ -2,11 +2,13 @@ package app.cadence.playback
 
 import android.content.ContentUris
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.media3.common.MediaItem
 import app.cadence.backend.engine.CadenceLog
+import app.cadence.backend.engine.media.CoverCache
 import app.cadence.backend.engine.media.DownloadRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -293,6 +295,44 @@ object LocalDownloadedMedia {
 
         resolvedCache[key] = match.uri
         return toPlayableUri(match.uri)
+    }
+
+    /**
+     * If [coverUrl] is not yet in the shared cover disk cache and this track already exists locally,
+     * extracts the embedded cover art from the local audio file once and writes it into [CoverCache].
+     * Must be called from a background thread (never during list scrolling).
+     */
+    fun seedCoverFromLocalAudio(
+        context: Context,
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String,
+        coverUrl: String?,
+    ): Boolean {
+        if (coverUrl.isNullOrBlank()) return false
+        val appCtx = context.applicationContext
+        if (CoverCache.hasCachedSource(appCtx, coverUrl)) return false
+        val localUri = resolveUri(appCtx, trackId, title, artist, album) ?: return false
+        val retriever = MediaMetadataRetriever()
+        val bytes = try {
+            if (localUri.scheme == "file") {
+                val path = localUri.path ?: return false
+                retriever.setDataSource(path)
+            } else {
+                retriever.setDataSource(appCtx, localUri)
+            }
+            retriever.embeddedPicture
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+        val seeded = CoverCache.seedCoverBytes(appCtx, coverUrl, bytes)
+        if (seeded) {
+            CadenceLog.i("local", "seeded cover cache from local audio for $trackId ($artist - $title)")
+        }
+        return seeded
     }
 
     private fun isAudioFile(name: String): Boolean {
