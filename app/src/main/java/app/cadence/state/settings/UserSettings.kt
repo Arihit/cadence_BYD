@@ -85,6 +85,8 @@ data class UserSettings(
     val shuffleMode: Boolean = false,
     /** Persisted repeat mode: 0 = Off, 1 = One, 2 = All (matches Media3 Player.REPEAT_MODE_*). */
     val repeatMode: Int = 0,
+    /** Sort order for the system Favorite Songs playlist: true = newest added first (Apple Music default), false = oldest added first. */
+    val favoritesNewestFirst: Boolean = true,
     val skipSilence: Boolean = false,
     val transitionMode: TransitionMode = TransitionMode.Gapless,
     val crossfadeSeconds: Int = 5,

@@ -818,4 +818,8 @@
     <string name="player_go_to_artist">前往歌手</string>
     <string name="player_go_to_album">前往专辑</string>
     <string name="player_go_to_playlist">前往播放列表</string>
+    <string name="sort_recent">最近添加</string>
+    <string name="sort_favorites_cd">排序喜爱歌曲</string>
+    <string name="sort_newest_first">最新添加在前</string>
+    <string name="sort_oldest_first">最早添加在前</string>
 </resources>

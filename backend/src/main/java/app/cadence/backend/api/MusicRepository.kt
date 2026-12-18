@@ -123,6 +123,9 @@ interface MusicRepository {
     /** Songs the account marked as favourites on the service, by track id. */
     val favoriteTrackIds: Set<String> get() = emptySet()
 
+    /** Account favourites ordered newest-added-first (matching Apple Music's Favorite Songs view). */
+    val favoriteOrderedIds: List<String> get() = favoriteTrackIds.toList()
+
     /**
      * Pushes a favourite to the account on the service (true = favourite, false = clear), so it
      * reaches the real profile and its "Favourite Songs". Returns whether the service accepted it;

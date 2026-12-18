@@ -834,4 +834,8 @@
     <string name="player_go_to_artist">Go to artist</string>
     <string name="player_go_to_album">Go to album</string>
     <string name="player_go_to_playlist">Go to playlist</string>
+    <string name="sort_recent">Recently added</string>
+    <string name="sort_favorites_cd">Sort favorite songs</string>
+    <string name="sort_newest_first">Newest first</string>
+    <string name="sort_oldest_first">Oldest first</string>
 </resources>

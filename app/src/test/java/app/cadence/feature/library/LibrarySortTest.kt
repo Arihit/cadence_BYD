@@ -74,6 +74,10 @@ class LibrarySortTest {
             listOf(Sort.Title, Sort.Artist, Sort.Album, Sort.Year, Sort.Duration),
             sortsFor(LibraryKind.Songs),
         )
+        assertEquals(
+            listOf(Sort.Recent, Sort.Title, Sort.Artist, Sort.Album, Sort.Year, Sort.Duration),
+            sortsFor(LibraryKind.Favorites),
+        )
     }
 
     @Test

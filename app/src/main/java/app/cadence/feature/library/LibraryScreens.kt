@@ -320,18 +320,34 @@ fun EditLibraryScreen() {
 }
 
 internal enum class Sort(@StringRes val label: Int) {
-    Title(R.string.sort_title), Artist(R.string.sort_artist), Album(R.string.sort_album), Year(R.string.sort_year), Duration(R.string.sort_duration)
+    Recent(R.string.sort_recent),
+    Title(R.string.sort_title),
+    Artist(R.string.sort_artist),
+    Album(R.string.sort_album),
+    Year(R.string.sort_year),
+    Duration(R.string.sort_duration),
 }
 
 /** Sort keys offered per library kind: albums can't sort by album name or track length. */
 internal fun sortsFor(kind: LibraryKind): List<Sort> = when (kind) {
     LibraryKind.Albums -> listOf(Sort.Title, Sort.Artist, Sort.Year)
+    LibraryKind.Favorites -> listOf(Sort.Recent, Sort.Title, Sort.Artist, Sort.Album, Sort.Year, Sort.Duration)
     else -> listOf(Sort.Title, Sort.Artist, Sort.Album, Sort.Year, Sort.Duration)
+}
+
+/** Favorite songs ordered newest-added-first, matching Apple Music's Favorite Songs view. */
+internal fun favoriteOrderedTracks(repo: MusicRepository, lib: UserLibrary): List<TrackInfo> {
+    val remoteOrdered = repo.favoriteOrderedIds.filter { it !in lib.unfavorited }
+    val seen = remoteOrdered.toHashSet()
+    // Only local additions not yet present in Apple's Favorite Songs order sit at the top (newest).
+    val localOnly = lib.favorites.toList().asReversed().filter { it !in seen && it !in lib.unfavorited }
+    return (localOnly + remoteOrdered).mapNotNull(repo::track)
 }
 
 private val ci = String.CASE_INSENSITIVE_ORDER
 
 internal fun trackComparator(sort: Sort): Comparator<TrackInfo> = when (sort) {
+    Sort.Recent -> compareBy<TrackInfo, String>(ci) { it.track.title }.thenBy(ci) { it.artist.name }
     Sort.Title -> compareBy<TrackInfo, String>(ci) { it.track.title }.thenBy(ci) { it.artist.name }
     Sort.Artist -> compareBy<TrackInfo, String>(ci) { it.artist.name }
         .thenBy(ci) { it.album.title }
@@ -395,8 +411,8 @@ fun LibrarySectionScreen(kind: LibraryKind) {
     val lib by c.library.state.collectAsStateWithLifecycle()
     val revision by repo.revision.collectAsStateWithLifecycle()
     var query by rememberSaveable(kind) { mutableStateOf("") }
-    var sort by rememberSaveable { mutableStateOf(Sort.Title) }
-    var reversed by rememberSaveable { mutableStateOf(false) }
+    var sort by rememberSaveable(kind) { mutableStateOf(if (kind == LibraryKind.Favorites) Sort.Recent else Sort.Title) }
+    var reversed by rememberSaveable(kind) { mutableStateOf(false) }
     var selectedFolderId by rememberSaveable(kind) { mutableStateOf<String?>(null) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
@@ -406,7 +422,7 @@ fun LibrarySectionScreen(kind: LibraryKind) {
         actions = {
             if (kind == LibraryKind.Favorites) {
                 val favIds = remember(lib.favorites, lib.unfavorited, revision) {
-                    repo.tracks.filter { lib.isFavorite(it.id, repo.favoriteTrackIds) }.map { it.id }
+                    favoriteOrderedTracks(repo, lib).map { it.id }
                 }
                 if (favIds.isNotEmpty()) {
                     val plTitle = stringResource(R.string.kind_favorites)
@@ -590,9 +606,14 @@ fun LibrarySectionScreen(kind: LibraryKind) {
                 }
             }
             LibraryKind.Songs, LibraryKind.Favorites -> {
-                val base = if (kind == LibraryKind.Favorites) repo.tracks.filter { lib.isFavorite(it.id, repo.favoriteTrackIds) } else libraryTracks(repo, lib)
-                val trackCmp = trackComparator(sort)
-                val songs = filterTracks(base, query).sortedWith(if (reversed) trackCmp.reversed() else trackCmp)
+                val base = if (kind == LibraryKind.Favorites) favoriteOrderedTracks(repo, lib) else libraryTracks(repo, lib)
+                val filtered = filterTracks(base, query)
+                val songs = if (sort == Sort.Recent) {
+                    if (reversed) filtered.asReversed() else filtered
+                } else {
+                    val trackCmp = trackComparator(sort)
+                    filtered.sortedWith(if (reversed) trackCmp.reversed() else trackCmp)
+                }
                 if (base.isEmpty()) item(key = "empty") {
                     Empty(if (kind == LibraryKind.Favorites) stringResource(R.string.library_empty_favorites) else stringResource(R.string.library_empty_default))
                 } else if (songs.isEmpty()) item(key = "no-match") {

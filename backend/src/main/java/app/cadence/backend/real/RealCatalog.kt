@@ -250,7 +250,14 @@ class RealCatalog(
             val ids = libraryPlaylistSongs(playlistId)
                 ?: return@withLock existing?.trackIds?.mapNotNull(::track).orEmpty()
             accountPlaylists = accountPlaylists.map { if (it.id == playlistId) it.copy(trackIds = ids) else it }
-            updateMatchingFavoritePlaylists(playlistId, ids)
+            val isFav = playlistId == favoritesPlaylistId || (existing != null && isFavoritePlaylist(existing))
+            if (isFav) {
+                mutateFavoritePlaylists { ids }
+                syncFavoriteStoreFromCanonical(ids)
+                scheduleSave()
+            } else {
+                updateMatchingFavoritePlaylists(playlistId, ids)
+            }
             changes.value += 1
             CadenceLog.i("playlist", "open $playlistId (library) tracks=${ids.size}")
             return@withLock ids.mapNotNull(::track)
@@ -267,14 +274,21 @@ class RealCatalog(
         if (targetLibraryId != null) {
             val libIds = libraryPlaylistSongs(targetLibraryId)
             if (libIds != null && libIds.isNotEmpty()) {
-                synchronized(playlistsLock) {
-                    val idx = personalPlaylists.indexOfFirst { it.id == playlistId }
-                    if (idx >= 0) {
-                        personalPlaylists = personalPlaylists.toMutableList().also { it[idx] = it[idx].copy(trackIds = libIds) }
+                val isFav = targetLibraryId == favoritesPlaylistId || (existing != null && isFavoritePlaylist(existing))
+                if (isFav) {
+                    mutateFavoritePlaylists { libIds }
+                    syncFavoriteStoreFromCanonical(libIds)
+                    scheduleSave()
+                } else {
+                    synchronized(playlistsLock) {
+                        val idx = personalPlaylists.indexOfFirst { it.id == playlistId }
+                        if (idx >= 0) {
+                            personalPlaylists = personalPlaylists.toMutableList().also { it[idx] = it[idx].copy(trackIds = libIds) }
+                        }
                     }
+                    accountPlaylists = accountPlaylists.map { if (it.id == targetLibraryId) it.copy(trackIds = libIds) else it }
+                    foundPlaylists[playlistId]?.let { foundPlaylists[playlistId] = it.copy(trackIds = libIds) }
                 }
-                accountPlaylists = accountPlaylists.map { if (it.id == targetLibraryId) it.copy(trackIds = libIds) else it }
-                foundPlaylists[playlistId]?.let { foundPlaylists[playlistId] = it.copy(trackIds = libIds) }
                 changes.value += 1
                 CadenceLog.i("playlist", "open $playlistId (library-backed via $targetLibraryId) tracks=${libIds.size}")
                 return@withLock libIds.mapNotNull(::track)
@@ -644,6 +658,19 @@ class RealCatalog(
     override val libraryPlaylists: List<Playlist> get() = accountPlaylists
     override val favoriteTrackIds: Set<String> get() = favoriteIds
 
+    override val favoriteOrderedIds: List<String>
+        get() {
+            val favPlaylist = accountPlaylists.firstOrNull(::isFavoritePlaylist)
+                ?: personalPlaylists.firstOrNull(::isFavoritePlaylist)
+                ?: foundPlaylists.values.firstOrNull(::isFavoritePlaylist)
+            val canonical = favPlaylist?.trackIds.orEmpty()
+            if (canonical.isEmpty()) return favoriteIds.toList()
+            val canonicalNewestFirst = canonical.asReversed()
+            val seen = canonicalNewestFirst.toHashSet()
+            val extras = favoriteIds.filter { it !in seen }
+            return if (extras.isEmpty()) canonicalNewestFirst else extras + canonicalNewestFirst
+        }
+
     internal fun hydrateFavoritesFromStore() {
         val store = favoritesStore ?: return
         val (ids, infos) = runCatching { store.loadAll() }.getOrNull() ?: return
@@ -711,13 +738,36 @@ class RealCatalog(
         }
     }
 
+    /**
+     * Keeps Apple's canonical chronological Favorite Songs order (`oldest -> newest`, matching
+     * `/v1/me/library/playlists/{id}/tracks`) without moving tracks already present remotely.
+     * Newly favorited or uploaded tracks not yet materialized by Apple's server append to the
+     * newest end (`tail`), so newest-first display keeps them stably at the top with no jump.
+     */
     private fun orderFavoritePlaylistIds(remoteIds: List<String>): List<String> {
-        val recent = synchronized(recentlyFavorited) { recentlyFavorited.toList().asReversed() }
-        val uploadedMissing = favoriteIds.filter { !it.all(Char::isDigit) && it !in remoteIds && it !in recent && track(it) != null }
-        val pinnedTop = (recent.filter { it in favoriteIds && track(it) != null } + uploadedMissing).distinct()
-        if (pinnedTop.isEmpty()) return remoteIds
-        val pinnedSet = pinnedTop.toHashSet()
-        return pinnedTop + remoteIds.filterNot { it in pinnedSet }
+        val recent = synchronized(recentlyFavorited) { recentlyFavorited.toList() }
+        val uploadedExtras = favoriteIds.filter { !it.all(Char::isDigit) }
+        return mergeFavoritePlaylistIds(
+            remoteIds = remoteIds,
+            recentAdded = recent.filter { it in favoriteIds },
+            extraFavorites = uploadedExtras,
+            hasTrack = { track(it) != null },
+        )
+    }
+
+    private suspend fun syncFavoriteStoreFromCanonical(canonicalIds: List<String>) {
+        val store = favoritesStore ?: return
+        val newestFirst = canonicalIds.asReversed().mapNotNull(::track)
+        val mergedIds = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                store.reconcileRemote(newestFirst)
+                store.loadAll().first
+            }.getOrNull()
+        }
+        synchronized(favLock) {
+            libraryLoaded = true
+            if (mergedIds != null) favoriteIds = mergedIds
+        }
     }
 
     override suspend fun setFavorite(trackId: String, favorite: Boolean): Boolean {
@@ -736,11 +786,14 @@ class RealCatalog(
         }
         mutateFavoritePlaylists { current ->
             if (favorite) {
-                if (trackId in current) current else listOf(trackId) + current
+                // Canonical playlist order is oldest -> newest (matching Apple server); newly
+                // favorited tracks append to the end so newest-first UI shows them at the top.
+                current.filterNot { it == trackId } + trackId
             } else {
                 current.filterNot { it == trackId }
             }
         }
+        scheduleSave()
         changed()
         val ok = engine.rateSong(trackId, if (favorite) 1 else null)
         if (ok) {
@@ -786,28 +839,18 @@ class RealCatalog(
         if (favorites != null) {
             val favIds = playlistLoad.withLock { libraryPlaylistSongs(favorites) }
             if (favIds != null) {
-                val prevUploadedFavs = favoriteIds.filter { !it.all(Char::isDigit) && it !in favIds && track(it) != null }
-                val mergedFavIds = orderFavoritePlaylistIds(if (prevUploadedFavs.isEmpty()) favIds else prevUploadedFavs + favIds)
-                accountPlaylists = accountPlaylists.map { if (it.id == favorites) it.copy(trackIds = mergedFavIds) else it }
-                updateMatchingFavoritePlaylists(favorites, mergedFavIds)
-                val favTracks = mergedFavIds.mapNotNull(::track)
+                val mergedFavIds = orderFavoritePlaylistIds(favIds)
+                mutateFavoritePlaylists { mergedFavIds }
                 if (favoritesStore != null) {
-                    val mergedIds = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        runCatching {
-                            favoritesStore.reconcileRemote(favTracks)
-                            favoritesStore.loadAll().first
-                        }.getOrNull()
-                    }
-                    synchronized(favLock) {
-                        libraryLoaded = true
-                        if (mergedIds != null) favoriteIds = mergedIds
-                    }
+                    syncFavoriteStoreFromCanonical(mergedFavIds)
                 } else {
+                    val favTracks = mergedFavIds.mapNotNull(::track)
                     synchronized(favLock) {
                         libraryLoaded = true
                         favoriteIds = favTracks.map { it.id }.toSet()
                     }
                 }
+                scheduleSave()
             } else {
                 CadenceLog.i("library", "favourite playlist fetch failed; keeping cached favourites=${favoriteIds.size}")
             }
@@ -867,14 +910,15 @@ class RealCatalog(
         }
         mutateFavoritePlaylists { current ->
             val missing = addedIds.filter { it !in current }
-            orderFavoritePlaylistIds(if (missing.isEmpty()) current else missing + current)
+            if (missing.isEmpty()) current else current + missing
         }
-        favoritesStore?.let { store ->
-            val allFavTracks = favoriteIds.mapNotNull(::track)
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { store.reconcileRemote(allFavTracks) }
-            }
+        val canonicalFavIds = accountPlaylists.firstOrNull(::isFavoritePlaylist)?.trackIds
+            ?: personalPlaylists.firstOrNull(::isFavoritePlaylist)?.trackIds
+            ?: emptyList()
+        if (canonicalFavIds.isNotEmpty()) {
+            syncFavoriteStoreFromCanonical(canonicalFavIds)
         }
+        scheduleSave()
         changed()
     }
 
@@ -1399,4 +1443,27 @@ class RealCatalog(
             placeholderArtist(displayId)
         }
     }
+}
+
+/**
+ * Merges unsynced/uploaded favorite IDs into Apple's canonical chronological Favorite Songs list
+ * (`oldest -> newest`). Tracks already present in [remoteIds] NEVER change position; only tracks
+ * not yet materialized remotely are appended to the newest end so newest-first UI shows them at
+ * the top without jumping once the remote sync catches up.
+ */
+internal fun mergeFavoritePlaylistIds(
+    remoteIds: List<String>,
+    recentAdded: List<String>,
+    extraFavorites: Collection<String>,
+    hasTrack: (String) -> Boolean,
+): List<String> {
+    val seen = remoteIds.toHashSet()
+    val tail = ArrayList<String>()
+    for (id in recentAdded) {
+        if (seen.add(id) && hasTrack(id)) tail += id
+    }
+    for (id in extraFavorites) {
+        if (seen.add(id) && hasTrack(id)) tail += id
+    }
+    return if (tail.isEmpty()) remoteIds else remoteIds + tail
 }

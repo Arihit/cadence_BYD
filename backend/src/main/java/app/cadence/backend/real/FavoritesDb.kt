@@ -222,6 +222,7 @@ class FavoritesDb(context: Context) :
                     track_id, added_at, sync_state, title, artist, album, album_id, artist_id, duration_ms, cover_url
                 ) VALUES(?, ?, $STATE_SYNCED, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(track_id) DO UPDATE SET
+                    added_at    = CASE WHEN $TABLE.sync_state = $STATE_SYNCED THEN excluded.added_at ELSE $TABLE.added_at END,
                     title       = CASE WHEN excluded.title != '' THEN excluded.title ELSE $TABLE.title END,
                     artist      = CASE WHEN excluded.artist != '' THEN excluded.artist ELSE $TABLE.artist END,
                     album       = CASE WHEN excluded.album != '' THEN excluded.album ELSE $TABLE.album END,

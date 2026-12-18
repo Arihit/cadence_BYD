@@ -49,10 +49,12 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -493,22 +495,29 @@ fun PlaylistScreen(id: String) {
         if (!playlist.userCreated) loaded = repo.preparePlaylist(id, forceRefresh = true)
     }
     val own = playlist.userCreated
+    val isFavoriteSongsPlaylist = !own && app.cadence.backend.engine.Mapping.isFavoritePlaylistTitle(playlist.title)
     val baseTracks = when {
         own -> derived
+        isFavoriteSongsPlaylist && derived.isNotEmpty() -> derived
         derived.isNotEmpty() && loaded == null -> derived
         else -> loaded ?: derived
     }
-    val isFavoriteSongsPlaylist = !own && app.cadence.backend.engine.Mapping.isFavoritePlaylistTitle(playlist.title)
-    val tracks = remember(baseTracks, isFavoriteSongsPlaylist, lib.favorites, lib.unfavorited, revision) {
+    val settings by c.settings.state.collectAsStateWithLifecycle()
+    val favoritesNewestFirst = settings.favoritesNewestFirst
+    val tracks = remember(baseTracks, isFavoriteSongsPlaylist, favoritesNewestFirst, lib.favorites, lib.unfavorited, revision) {
         if (!isFavoriteSongsPlaylist) {
             baseTracks
         } else {
+            // Canonical playlist order is chronological (oldest -> newest, matching Apple server).
+            // Any unsynced/local favorites not yet in the remote list append to the newest end so
+            // newly favorited or uploaded songs stay stably at the top with no position jump.
             val filtered = baseTracks.filterNot { it.id in lib.unfavorited }
             val seen = filtered.mapTo(HashSet()) { it.id }
-            val extra = (lib.favorites + repo.favoriteTrackIds)
+            val extraIds = (repo.favoriteOrderedIds.asReversed() + lib.favorites)
                 .filter { it !in seen && it !in lib.unfavorited }
-                .mapNotNull(repo::track)
-            extra + filtered
+                .distinct()
+            val chronological = filtered + extraIds.mapNotNull(repo::track)
+            if (favoritesNewestFirst) chronological.asReversed() else chronological
         }
     }
     val playlistSubtitle = if (own) stringResource(R.string.detail_your_playlist) else playlist.curator.ifBlank { stringResource(R.string.detail_curated) }
@@ -532,6 +541,36 @@ fun PlaylistScreen(id: String) {
     ListScaffold(
         title = playlist.title, showBack = true, showSettings = false, largeTitle = false,
         actions = {
+            if (isFavoriteSongsPlaylist) {
+                var sortMenuOpen by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { sortMenuOpen = true }) {
+                        Icon(Icons.Rounded.SwapVert, stringResource(R.string.sort_favorites_cd))
+                    }
+                    DropdownMenu(
+                        expanded = sortMenuOpen,
+                        onDismissRequest = { sortMenuOpen = false },
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.sort_newest_first)) },
+                            trailingIcon = if (favoritesNewestFirst) ({ Icon(Icons.Rounded.Check, null) }) else null,
+                            onClick = {
+                                sortMenuOpen = false
+                                c.settings.update { it.copy(favoritesNewestFirst = true) }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.sort_oldest_first)) },
+                            trailingIcon = if (!favoritesNewestFirst) ({ Icon(Icons.Rounded.Check, null) }) else null,
+                            onClick = {
+                                sortMenuOpen = false
+                                c.settings.update { it.copy(favoritesNewestFirst = false) }
+                            },
+                        )
+                    }
+                }
+            }
             val pinnedP = "p:$id" in lib.pinned
             IconButton(
                 enabled = tracks.isNotEmpty(),

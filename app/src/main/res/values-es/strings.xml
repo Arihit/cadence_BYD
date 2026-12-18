@@ -832,4 +832,8 @@
     <string name="player_go_to_artist">Ir al artista</string>
     <string name="player_go_to_album">Ir al álbum</string>
     <string name="player_go_to_playlist">Ir a la playlist</string>
+    <string name="sort_recent">Añadidas recientemente</string>
+    <string name="sort_favorites_cd">Ordenar canciones favoritas</string>
+    <string name="sort_newest_first">Más recientes primero</string>
+    <string name="sort_oldest_first">Más antiguas primero</string>
 </resources>
