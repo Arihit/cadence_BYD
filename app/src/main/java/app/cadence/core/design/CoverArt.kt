@@ -175,7 +175,7 @@ private fun VideoCover(uri: String, playing: Boolean, modifier: Modifier) {
         player = player,
         surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
         modifier = modifier
-            .graphicsLayer { this.alpha = alpha }
+            .let { if (alpha < 0.999f) it.graphicsLayer { this.alpha = alpha } else it }
             .monochrome(mono),
     )
 }
@@ -235,9 +235,11 @@ private fun ProceduralCover(key: String, colors: List<String>, running: Boolean,
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
+    val reduceMotion = LocalReduceMotion.current
+    val windowResumed = app.cadence.core.theme.LocalWindowResumed.current
     val time = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(running, resumed) {
-        if (!running || !resumed) return@LaunchedEffect
+    LaunchedEffect(running, resumed, windowResumed, reduceMotion) {
+        if (!running || !resumed || !windowResumed || reduceMotion) return@LaunchedEffect
         var last = 0L
         while (true) withFrameNanos { now ->
             if (last != 0L) time.floatValue += (now - last) / 1e9f

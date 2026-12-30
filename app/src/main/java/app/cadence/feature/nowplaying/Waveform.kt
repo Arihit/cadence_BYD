@@ -67,8 +67,9 @@ fun WaveformBar(
     var frame by remember { mutableLongStateOf(0L) }
     val playingNow by rememberUpdatedState(isPlaying)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(neon, lifecycle) {
-        if (!neon) return@LaunchedEffect
+    val windowResumed = app.cadence.core.theme.LocalWindowResumed.current
+    LaunchedEffect(neon, lifecycle, windowResumed) {
+        if (!neon || !windowResumed) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) withFrameNanos { nanos -> pulse.tick(nanos, hub.levels.value, playingNow); frame = nanos }
         }
@@ -81,7 +82,7 @@ fun WaveformBar(
     // with the levels), so it reads this count instead of the playhead, which moves every frame.
     val playedBars by remember(stepPx) { derivedStateOf { playedBarCount(currentFraction().coerceIn(0f, 1f), widthPx, stepPx) } }
 
-    Box(modifier.fillMaxWidth().height(40.dp).graphicsLayer().onSizeChanged { widthPx = it.width.toFloat() }) {
+    Box(modifier.fillMaxWidth().height(40.dp).let { if (neon) it.graphicsLayer() else it }.onSizeChanged { widthPx = it.width.toFloat() }) {
         if (neon && realBlur) {
             // The light: the played part drawn wide and blurred, breathing with level and bass hits.
             Canvas(Modifier.matchParentSize().blur(9.dp, BlurredEdgeTreatment.Unbounded)) {

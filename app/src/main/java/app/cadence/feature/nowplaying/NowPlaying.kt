@@ -349,7 +349,11 @@ private fun FavoriteButton(fav: Boolean, onToggle: () -> Unit) {
         Icon(
             if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, stringResource(if (fav) R.string.cd_unfavorite else R.string.cd_favorite),
             tint = if (fav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.graphicsLayer { val s = 1f + 0.25f * pop * (1f - pop) * 4f; scaleX = s; scaleY = s },
+            modifier = if (pop > 0.001f && pop < 0.999f) {
+                Modifier.graphicsLayer { val s = 1f + 0.25f * pop * (1f - pop) * 4f; scaleX = s; scaleY = s }
+            } else {
+                Modifier
+            },
         )
     }
 }

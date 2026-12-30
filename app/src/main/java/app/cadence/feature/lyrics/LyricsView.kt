@@ -94,16 +94,27 @@ import kotlin.math.abs
 
 private const val FOLLOW_RESUME_MS = 3_000L
 
-/** Lines dissolve into the header and controls instead of being cut off at a hard edge. */
-private fun Modifier.fadingEdges() = this
-    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        drawRect(
-            Brush.verticalGradient(0f to Color.Transparent, 0.07f to Color.Black, 0.86f to Color.Black, 1f to Color.Transparent),
-            blendMode = BlendMode.DstIn,
-        )
-    }
+/**
+ * Lines dissolve into the header and controls instead of being cut off at a hard edge.
+ * Skipped when [enabled] is false (reduceMotion or window unfocused / Home transition) so Android 10
+ * GPUs do not allocate and flush a full-height offscreen FBO while the launcher animates out.
+ */
+private fun Modifier.fadingEdges(enabled: Boolean): Modifier = if (!enabled) {
+    this
+} else {
+    this
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            drawRect(
+                Brush.verticalGradient(0f to Color.Transparent, 0.07f to Color.Black, 0.86f to Color.Black, 1f to Color.Transparent),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+}
+
+/** Structural cursor state without continuous float progress, preventing per-tick recompositions during gaps. */
+private data class LyricSlot(val activeIndex: Int, val isGap: Boolean)
 
 @Composable
 fun LyricsView(
@@ -115,7 +126,8 @@ fun LyricsView(
     modifier: Modifier = Modifier,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
-    val pulseEnabled = settings.lyricsPulse && isPlaying && !LocalReduceMotion.current
+    val windowResumed = app.cadence.core.theme.LocalWindowResumed.current
+    val pulseEnabled = settings.lyricsPulse && isPlaying && !LocalReduceMotion.current && windowResumed
     val wave = app.cadence.LocalContainer.current.wave
     val pulseScale = if (pulseEnabled) {
         val cur by wave.levels.collectAsStateWithLifecycle()
@@ -146,12 +158,13 @@ private fun SyncedLyrics(
     contentColor: Color,
     modifier: Modifier,
 ) {
-    // Playback clock paused when backgrounded; line-by-line mode polls at 100 ms instead of every frame.
+    // Playback clock pauses immediately on window focus loss (Home) as well as lifecycle pause.
     val clock = remember { mutableLongStateOf(position()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(isPlaying, settings.karaoke, lifecycle) {
+    val windowResumed = app.cadence.core.theme.LocalWindowResumed.current
+    LaunchedEffect(isPlaying, settings.karaoke, lifecycle, windowResumed) {
         clock.longValue = position()
-        if (!isPlaying) return@LaunchedEffect
+        if (!isPlaying || !windowResumed) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (settings.karaoke) {
                 while (true) withFrameMillis { clock.longValue = position() }
@@ -163,8 +176,16 @@ private fun SyncedLyrics(
             }
         }
     }
-    val cursor by remember(lines) { derivedStateOf { LyricTiming.cursor(lines, clock.longValue) } }
-    val activeIndex = when (val c = cursor) { is LyricCursor.Line -> c.index; is LyricCursor.Gap -> c.nextIndex }
+    // Only changes on line transitions or entering/leaving an instrumental gap — never on gap progress ticks.
+    val slot by remember(lines) {
+        derivedStateOf {
+            when (val c = LyricTiming.cursor(lines, clock.longValue)) {
+                is LyricCursor.Line -> LyricSlot(c.index, isGap = false)
+                is LyricCursor.Gap -> LyricSlot(c.nextIndex, isGap = true)
+            }
+        }
+    }
+    val activeIndex = slot.activeIndex
 
     val listState = rememberLazyListState()
     var userScrollAt by remember { mutableLongStateOf(0L) }
@@ -184,8 +205,8 @@ private fun SyncedLyrics(
     }
 
     val reduceMotion = LocalReduceMotion.current
-    LaunchedEffect(activeIndex, following) {
-        if (!following) return@LaunchedEffect
+    LaunchedEffect(activeIndex, following, windowResumed) {
+        if (!following || !windowResumed) return@LaunchedEffect
         val target = activeIndex.coerceAtLeast(0)
         val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
         if (item != null && !reduceMotion) {
@@ -195,28 +216,32 @@ private fun SyncedLyrics(
         }
     }
 
+    val useFadingEdges = !reduceMotion && windowResumed
     BoxWithConstraints(modifier.fillMaxSize()) {
         val anchor = maxHeight * settings.lyricsAnchor
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().nestedScroll(userScroll).fadingEdges(),
+            modifier = Modifier.fillMaxSize().nestedScroll(userScroll).fadingEdges(useFadingEdges),
             contentPadding = PaddingValues(top = anchor, bottom = maxHeight * 0.6f),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             itemsIndexed(lines, key = { i, l -> "$i-${l.startMs}" }) { i, line ->
                 Column {
-                    val gap = cursor as? LyricCursor.Gap
                     AnimatedVisibility(
-                        visible = gap != null && gap.nextIndex == i,
+                        visible = slot.isGap && activeIndex == i,
                         enter = fadeIn() + expandVertically() + scaleIn(initialScale = 0.6f),
                         exit = fadeOut() + shrinkVertically() + scaleOut(targetScale = 0.6f),
                     ) {
-                        GapDots(progress = { (cursor as? LyricCursor.Gap)?.progress ?: 1f }, color = contentColor, alignEnd = line.voice == Voice.Secondary)
+                        GapDots(
+                            progress = { (LyricTiming.cursor(lines, clock.longValue) as? LyricCursor.Gap)?.progress ?: 1f },
+                            color = contentColor,
+                            alignEnd = line.voice == Voice.Secondary,
+                        )
                     }
                     LyricLineItem(
                         line = line,
                         distance = i - activeIndex,
-                        isActive = cursor is LyricCursor.Line && i == activeIndex,
+                        isActive = !slot.isGap && i == activeIndex,
                         clock = clock,
                         browsing = !following,
                         settings = settings,
@@ -232,11 +257,15 @@ private fun SyncedLyrics(
             // Waiting dots after the final line during a long outro (nextIndex points past the last line).
             item(key = "outro") {
                 AnimatedVisibility(
-                    visible = (cursor as? LyricCursor.Gap)?.let { it.nextIndex >= lines.size } == true,
+                    visible = slot.isGap && activeIndex >= lines.size,
                     enter = fadeIn() + expandVertically() + scaleIn(initialScale = 0.6f),
                     exit = fadeOut() + shrinkVertically() + scaleOut(targetScale = 0.6f),
                 ) {
-                    GapDots(progress = { (cursor as? LyricCursor.Gap)?.progress ?: 1f }, color = contentColor, alignEnd = false)
+                    GapDots(
+                        progress = { (LyricTiming.cursor(lines, clock.longValue) as? LyricCursor.Gap)?.progress ?: 1f },
+                        color = contentColor,
+                        alignEnd = false,
+                    )
                 }
             }
         }
@@ -255,16 +284,25 @@ private fun LyricLineItem(
     onClick: () -> Unit,
 ) {
     val reduceMotion = LocalReduceMotion.current
-    val springy = spring<Float>(dampingRatio = 0.7f, stiffness = Spring.StiffnessLow)
-    val alpha by animateFloatAsState(
-        when { isActive -> 1f; browsing -> 0.7f; else -> 0.32f },
-        tween(400), label = "alpha",
-    )
-    val scale by animateFloatAsState(if (isActive || reduceMotion) 1f else 0.94f, springy, label = "scale")
-    val blurDp by animateFloatAsState(
-        if (!settings.lyricsBlur || isActive || browsing || reduceMotion) 0f else (abs(distance).coerceAtMost(4) * 1.1f),
-        tween(500), label = "blur",
-    )
+    val targetAlpha = when { isActive -> 1f; browsing -> 0.7f; else -> 0.32f }
+    val alpha = if (reduceMotion) {
+        targetAlpha
+    } else {
+        animateFloatAsState(targetAlpha, tween(400), label = "alpha").value
+    }
+    val scale = if (reduceMotion) {
+        1f
+    } else {
+        animateFloatAsState(if (isActive) 1f else 0.94f, spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessLow), label = "scale").value
+    }
+    val blurDp = if (!settings.lyricsBlur || reduceMotion) {
+        0f
+    } else {
+        animateFloatAsState(
+            if (isActive || browsing) 0f else (abs(distance).coerceAtMost(4) * 1.1f),
+            tween(500), label = "blur",
+        ).value
+    }
 
     val end = settings.lyricsAlign == LyricsAlign.Start && line.voice == Voice.Secondary
     val center = settings.lyricsAlign == LyricsAlign.Center
@@ -285,8 +323,8 @@ private fun LyricLineItem(
             .clip(RoundedCornerShape(16.dp))
             .clickable(remember { MutableInteractionSource() }, indication = androidx.compose.material3.ripple(), onClick = onClick)
             .padding(horizontal = 24.dp, vertical = 10.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale; transformOrigin = origin }
-            .then(if (blurDp > 0.05f) Modifier.blur(blurDp.dp) else Modifier),
+            .let { m -> if (scale != 1f) m.graphicsLayer { scaleX = scale; scaleY = scale; transformOrigin = origin } else m }
+            .let { m -> if (blurDp > 0.05f) m.blur(blurDp.dp) else m },
         horizontalAlignment = when { center -> Alignment.CenterHorizontally; end -> Alignment.End; else -> Alignment.Start },
     ) {
         val karaoke = settings.karaoke && isActive && line.words.isNotEmpty()
@@ -333,22 +371,50 @@ private fun KaraokeText(
             val l = layout ?: return@drawWithContent
             if (!karaoke) return@drawWithContent
             val pos = clock.longValue
+            // Batch completed words on the same visual line into one drawText call instead of
+            // redrawing the entire text layout once per sung word every frame.
+            var runLeft = Float.NaN
+            var runTop = Float.NaN
+            var runRight = Float.NaN
+            var runBottom = Float.NaN
+            fun flushCompletedRun() {
+                if (!runLeft.isNaN()) {
+                    clipRect(runLeft - 2f, runTop, runRight + 2f, runBottom) {
+                        drawText(l, color = color)
+                    }
+                    runLeft = Float.NaN
+                }
+            }
             for ((w, range) in words.zip(ranges)) {
                 val p = LyricTiming.wordProgress(w, pos)
                 if (p <= 0f) break
                 val box = wordBox(l, range) ?: continue
-                val edge = box.left + box.width * p
-                clipRect(box.left - 2f, box.top, if (p >= 1f) box.right + 2f else edge + feather * 0.5f, box.bottom) {
-                    drawText(
-                        l,
-                        brush = if (p >= 1f) Brush.linearGradient(listOf(color, color))
-                        else Brush.horizontalGradient(
-                            0f to color, 1f to color.copy(alpha = 0.32f),
-                            startX = edge - feather * 0.5f, endX = edge + feather * 0.5f,
-                        ),
-                    )
+                if (p >= 1f) {
+                    if (runLeft.isNaN()) {
+                        runLeft = box.left; runTop = box.top; runRight = box.right; runBottom = box.bottom
+                    } else if (abs(box.top - runTop) < 1f) {
+                        runLeft = minOf(runLeft, box.left)
+                        runRight = maxOf(runRight, box.right)
+                        runBottom = maxOf(runBottom, box.bottom)
+                    } else {
+                        flushCompletedRun()
+                        runLeft = box.left; runTop = box.top; runRight = box.right; runBottom = box.bottom
+                    }
+                } else {
+                    flushCompletedRun()
+                    val edge = box.left + box.width * p
+                    clipRect(box.left - 2f, box.top, edge + feather * 0.5f, box.bottom) {
+                        drawText(
+                            l,
+                            brush = Brush.horizontalGradient(
+                                0f to color, 1f to color.copy(alpha = 0.32f),
+                                startX = edge - feather * 0.5f, endX = edge + feather * 0.5f,
+                            ),
+                        )
+                    }
                 }
             }
+            flushCompletedRun()
         },
     )
 }
@@ -406,7 +472,8 @@ private fun GapDots(progress: () -> Float, color: Color, alignEnd: Boolean) {
 @Composable
 private fun PlainLyrics(text: String, settings: UserSettings, color: Color, modifier: Modifier) {
     val base = MaterialTheme.typography.headlineSmall
-    Column(modifier.fillMaxSize().fadingEdges().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp)) {
+    val useFadingEdges = !LocalReduceMotion.current && app.cadence.core.theme.LocalWindowResumed.current
+    Column(modifier.fillMaxSize().fadingEdges(useFadingEdges).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp)) {
         Text(
             stringResource(R.string.lyrics_unsynced),
             style = MaterialTheme.typography.labelLarge,

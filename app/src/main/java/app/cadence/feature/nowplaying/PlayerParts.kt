@@ -109,9 +109,10 @@ fun rememberPlaybackClock(isPlaying: Boolean, position: () -> Long): State<Long>
     val clock = remember { mutableLongStateOf(position()) }
     val reduce = LocalReduceMotion.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(isPlaying, reduce, lifecycle) {
+    val windowResumed = app.cadence.core.theme.LocalWindowResumed.current
+    LaunchedEffect(isPlaying, reduce, lifecycle, windowResumed) {
         clock.longValue = position()
-        if (!isPlaying) return@LaunchedEffect
+        if (!isPlaying || !windowResumed) return@LaunchedEffect
         val intervalMs = if (reduce) 250L else 100L
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
@@ -133,9 +134,10 @@ fun PlayerBackground(modifier: Modifier = Modifier) {
         0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(24_000, easing = LinearEasing)), label = "t",
     )
     val blobs = listOf(cs.primaryContainer, cs.tertiaryContainer, cs.secondaryContainer)
-    // Its own layer: the drift redraws this canvas every frame, and without a layer that re-recorded
-    // the whole player sheet (and everything drawn over it) every frame too.
-    Canvas(modifier.fillMaxSize().graphicsLayer().background(cs.surfaceContainerLowest)) {
+    // Only isolate into its own layer while drifting; when static (reduceMotion or unfocused),
+    // skip the full-screen graphicsLayer to save GPU memory during Home transitions.
+    val bgMod = modifier.fillMaxSize().let { if (phaseState != null) it.graphicsLayer() else it }.background(cs.surfaceContainerLowest)
+    Canvas(bgMod) {
         val phase = phaseState?.value ?: 0f
         blobs.forEachIndexed { i, c ->
             val a = phase + i * 2.1f
@@ -185,15 +187,15 @@ fun MorphPlayButton(isPlaying: Boolean, onClick: () -> Unit, modifier: Modifier 
     Box(
         modifier
             .size(84.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .let { if (scale != 1f) it.graphicsLayer { scaleX = scale; scaleY = scale } else it }
             .clickable(interaction, indication = null) { haptic(HapticFeedbackType.ToggleOn); onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        // The scalloped body turns on its own layer; the icon stays upright and nothing recomposes per frame.
+        // The scalloped body turns on its own layer only while spinning; static shapes need no layer.
         Box(
             Modifier
                 .matchParentSize()
-                .graphicsLayer { rotationZ = spinState?.value ?: 0f }
+                .let { if (spinState != null) it.graphicsLayer { rotationZ = spinState.value } else it }
                 .clip(shape)
                 .background(color),
         )
@@ -253,8 +255,9 @@ fun SeekBar(
     var width by remember { mutableFloatStateOf(1f) }
     val dur = durationMs.coerceAtLeast(1)
     val fraction = { if (dragging) dragFraction else (clock.value.toFloat() / dur).coerceIn(0f, 1f) }
-    val waveActive = isPlaying && !dragging && !LocalReduceMotion.current && app.cadence.core.theme.LocalWindowResumed.current
-    val amplitude by animateFloatAsState(if (waveActive) 1f else 0f, tween(450), label = "amp")
+    val reduce = LocalReduceMotion.current
+    val waveActive = isPlaying && !dragging && !reduce && app.cadence.core.theme.LocalWindowResumed.current
+    val amplitude = if (reduce) 0f else animateFloatAsState(if (waveActive) 1f else 0f, tween(450), label = "amp").value
     val thickness by animateFloatAsState(if (dragging) 1.6f else 1f, spring(0.6f), label = "thick")
     val haptic = rememberHaptic()
 
@@ -285,7 +288,7 @@ fun SeekBar(
                 waveSpeed = if (waveActive) 10.dp else 0.dp,
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f),
-                modifier = Modifier.fillMaxWidth().graphicsLayer { scaleY = thickness },
+                modifier = Modifier.fillMaxWidth().let { if (thickness != 1f) it.graphicsLayer { scaleY = thickness } else it },
             ) else WaveformBar(
                 style = waveStyle, isPlaying = isPlaying, fraction = fraction,
                 played = MaterialTheme.colorScheme.primary,

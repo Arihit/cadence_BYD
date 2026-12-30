@@ -63,7 +63,9 @@ fun Modifier.neonTube(enabled: Boolean, hub: WaveHub, playing: Boolean, palette:
     // The loop starts once; it reads the play state through this so a later play/pause reaches it.
     val isPlaying by rememberUpdatedState(playing)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle) {
+    val windowResumed = app.cadence.core.theme.LocalWindowResumed.current
+    LaunchedEffect(lifecycle, windowResumed) {
+        if (!windowResumed) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) withFrameNanos { nanos -> state.tick(nanos, hub.levels.value, isPlaying); frame = nanos }
         }

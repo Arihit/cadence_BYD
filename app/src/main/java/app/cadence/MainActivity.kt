@@ -34,18 +34,26 @@ class MainActivity : ComponentActivity() {
     private val openPlayer = mutableIntStateOf(0)
     private var linkText by mutableStateOf<String?>(null)
     private val linkRequest = mutableIntStateOf(0)
-    private var windowResumed by mutableStateOf(true)
+    private var activityResumed by mutableStateOf(true)
+    private var windowFocused by mutableStateOf(true)
 
     override fun onResume() {
         super.onResume()
         app.cadence.core.theme.AppForeground.resumed = true
-        windowResumed = true
+        activityResumed = true
     }
 
     override fun onPause() {
         app.cadence.core.theme.AppForeground.resumed = false
-        windowResumed = false
+        activityResumed = false
         super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Fires before onPause() when pressing Home on Android 10 / DiLink, so GPU-heavy
+        // layers and frame loops freeze before the launcher transition snapshot starts.
+        windowFocused = hasFocus
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -92,7 +100,7 @@ class MainActivity : ComponentActivity() {
             }
             CompositionLocalProvider(
                 LocalContainer provides container,
-                app.cadence.core.theme.LocalWindowResumed provides windowResumed,
+                app.cadence.core.theme.LocalWindowResumed provides (activityResumed && windowFocused),
             ) {
                 CadenceTheme(settings, seed) {
                     // Signed out (first launch or after Sign Out) -> sign-in flow; signed in -> the app.
