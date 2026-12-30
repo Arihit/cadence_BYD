@@ -39,6 +39,11 @@ class AppContainer(context: Context) {
     val downloadsOpen = MutableStateFlow(false)
 
     init {
+        // Persist once on first launch: hide output device switcher on Android < 14 (avoids car head-unit crash).
+        if (settings.state.value.showOutputSwitcher == null) {
+            val supported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            settings.update { it.copy(showOutputSwitcher = supported) }
+        }
         // Feed the download engine the moment settings exist, then on every edit.
         DownloadEngine.configure(settings.state.value.toDownloadPreferences())
         scope.launch {

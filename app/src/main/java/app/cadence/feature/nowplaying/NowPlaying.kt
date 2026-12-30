@@ -477,10 +477,18 @@ private fun PlayerToolbar(mode: PlayerMode, onMode: (PlayerMode) -> Unit, hasTra
                 Icon(Icons.Rounded.Translate, stringResource(R.string.player_translate_lyrics))
             }
         }
-        IconButton(onClick = {
-            val shown = Build.VERSION.SDK_INT >= 34 && MediaRouter2.getInstance(context).showSystemOutputSwitcher()
-            if (!shown) context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }) { Icon(Icons.Rounded.SpeakerGroup, stringResource(R.string.player_output_device)) }
+        if (settings.showOutputSwitcher == true) {
+            IconButton(onClick = {
+                val shown = runCatching {
+                    Build.VERSION.SDK_INT >= 34 && MediaRouter2.getInstance(context).showSystemOutputSwitcher()
+                }.getOrDefault(false)
+                if (!shown) {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }
+            }) { Icon(Icons.Rounded.SpeakerGroup, stringResource(R.string.player_output_device)) }
+        }
         Box {
             IconToggleButton(state.sleepAtMs != null, { sleepMenu = true }) {
                 Icon(if (state.sleepAtMs != null) Icons.Rounded.Bedtime else Icons.Outlined.Bedtime, stringResource(R.string.player_sleep_timer))

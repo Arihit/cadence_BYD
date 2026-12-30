@@ -38,6 +38,11 @@ data class UserSettings(
     val reduceMotion: Boolean = true,
     val motionCovers: Boolean = false,
     val showQuality: Boolean = true,
+    /**
+     * Whether the Now Playing toolbar shows the audio output device switcher button.
+     * Detected once on first launch (`Build.VERSION.SDK_INT >= 34`), persisted here, and reused directly.
+     */
+    val showOutputSwitcher: Boolean? = null,
     // Downloads
     /** Default SAF tree; null = Music/Cadence. */
     val downloadTreeUri: String? = null,
