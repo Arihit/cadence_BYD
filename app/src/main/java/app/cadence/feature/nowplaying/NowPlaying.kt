@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SpeakerGroup
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalFloatingToolbar
@@ -111,6 +112,9 @@ fun NowPlaying(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
     var mode by rememberSaveable { mutableStateOf(PlayerMode.Artwork) }
     val clock = rememberPlaybackClock(state.isPlaying, c.player::position)
     val lyrics by produceState<Lyrics>(Lyrics.None, info.id) { value = c.repository.lyrics(info) }
+    val hasTranslations = remember(lyrics) {
+        (lyrics as? Lyrics.Synced)?.lines?.any { !it.translation.isNullOrBlank() } == true
+    }
 
     // Swallow taps so nothing underneath reacts. Vertical drags anywhere on the sheet move it (see AppShell).
     Box(modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
@@ -140,7 +144,13 @@ fun NowPlaying(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                             // to squeeze them until the volume slider and the toolbar were clipped.
                             Column(Modifier.verticalScroll(rememberScrollState())) {
                                 TitleRow(info, state.contextPlaylistId, onCollapse)
-                                Controls(mode = mode, onMode = { mode = it }, clock = clock, showVolume = mode == PlayerMode.Artwork)
+                                Controls(
+                                    mode = mode,
+                                    onMode = { mode = it },
+                                    clock = clock,
+                                    showVolume = mode == PlayerMode.Artwork,
+                                    hasTranslations = hasTranslations,
+                                )
                             }
                         }
                         // No width cap: in landscape the artwork is bounded by the pane HEIGHT,
@@ -174,7 +184,13 @@ fun NowPlaying(onCollapse: () -> Unit, modifier: Modifier = Modifier) {
                             }
                         }
                     }
-                    Controls(mode = mode, onMode = { mode = it }, clock = clock, showVolume = mode == PlayerMode.Artwork)
+                    Controls(
+                        mode = mode,
+                        onMode = { mode = it },
+                        clock = clock,
+                        showVolume = mode == PlayerMode.Artwork,
+                        hasTranslations = hasTranslations,
+                    )
                 }
             }
         }
@@ -414,7 +430,13 @@ private fun CompactHeader(info: TrackInfo, artModifier: Modifier, contextPlaylis
 }
 
 @Composable
-private fun Controls(mode: PlayerMode, onMode: (PlayerMode) -> Unit, clock: androidx.compose.runtime.State<Long>, showVolume: Boolean) {
+private fun Controls(
+    mode: PlayerMode,
+    onMode: (PlayerMode) -> Unit,
+    clock: androidx.compose.runtime.State<Long>,
+    showVolume: Boolean,
+    hasTranslations: Boolean,
+) {
     val c = LocalContainer.current
     val p = c.player
     val state by p.state.collectAsStateWithLifecycle()
@@ -431,19 +453,29 @@ private fun Controls(mode: PlayerMode, onMode: (PlayerMode) -> Unit, clock: andr
         TransportControls(state, p::togglePlay, p::previous, p::next, p::toggleShuffle, p::cycleRepeat)
         AnimatedVisibility(showVolume) { VolumeSlider(Modifier.padding(top = 8.dp)) }
         Spacer(Modifier.height(12.dp))
-        PlayerToolbar(mode, onMode)
+        PlayerToolbar(mode, onMode, hasTranslations)
     }
 }
 
 @Composable
-private fun PlayerToolbar(mode: PlayerMode, onMode: (PlayerMode) -> Unit) {
+private fun PlayerToolbar(mode: PlayerMode, onMode: (PlayerMode) -> Unit, hasTranslations: Boolean) {
     val context = LocalContext.current
-    val p = LocalContainer.current.player
+    val c = LocalContainer.current
+    val p = c.player
     val state by p.state.collectAsStateWithLifecycle()
+    val settings by c.settings.state.collectAsStateWithLifecycle()
     var sleepMenu by remember { mutableStateOf(false) }
     HorizontalFloatingToolbar(expanded = true) {
         IconToggleButton(mode == PlayerMode.Lyrics, { onMode(if (it) PlayerMode.Lyrics else PlayerMode.Artwork) }) {
             Icon(Icons.Rounded.Lyrics, stringResource(R.string.player_lyrics))
+        }
+        if (mode == PlayerMode.Lyrics && hasTranslations) {
+            IconToggleButton(
+                checked = settings.lyricsTranslation,
+                onCheckedChange = { enabled -> c.settings.update { it.copy(lyricsTranslation = enabled) } },
+            ) {
+                Icon(Icons.Rounded.Translate, stringResource(R.string.player_translate_lyrics))
+            }
         }
         IconButton(onClick = {
             val shown = Build.VERSION.SDK_INT >= 34 && MediaRouter2.getInstance(context).showSystemOutputSwitcher()

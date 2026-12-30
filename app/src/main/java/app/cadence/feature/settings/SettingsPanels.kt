@@ -492,6 +492,7 @@ internal fun LyricsPanel(onBack: () -> Unit) {
                 SwitchRow(stringResource(R.string.set_word_highlight), stringResource(R.string.set_word_highlight_sub), s.karaoke) { v -> set { it.copy(karaoke = v) } }
                 SwitchRow(stringResource(R.string.set_depth_blur), stringResource(R.string.set_depth_blur_sub), s.lyricsBlur) { v -> set { it.copy(lyricsBlur = v) } }
                 SwitchRow(stringResource(R.string.set_lyrics_pulse), stringResource(R.string.set_lyrics_pulse_sub), s.lyricsPulse) { v -> set { it.copy(lyricsPulse = v) } }
+                SwitchRow(stringResource(R.string.set_lyrics_translation), stringResource(R.string.set_lyrics_translation_sub), s.lyricsTranslation) { v -> set { it.copy(lyricsTranslation = v) } }
                 SwitchRow(stringResource(R.string.set_amll_fallback), stringResource(R.string.set_amll_fallback_sub), s.amllLyricsFallback) { v ->
                     app.cadence.backend.lyrics.AmllLyrics.enabled = v
                     set { it.copy(amllLyricsFallback = v) }

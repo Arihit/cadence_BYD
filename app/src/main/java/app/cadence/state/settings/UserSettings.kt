@@ -79,6 +79,7 @@ data class UserSettings(
     val lyricsAnchor: Float = 0.3f,
     val lyricsWeight: Int = 800,
     val lyricsPulse: Boolean = false,
+    val lyricsTranslation: Boolean = false,
     val amllLyricsFallback: Boolean = false,
     // Playback
     val autoplay: Boolean = true,

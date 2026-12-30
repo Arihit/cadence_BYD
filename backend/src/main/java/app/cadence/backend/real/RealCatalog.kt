@@ -388,21 +388,52 @@ class RealCatalog(
     override suspend fun lyrics(track: TrackInfo): Lyrics {
         if (!track.id.all(Char::isDigit)) return Lyrics.None
         lyricsCache[track.id]?.let { return it }
-        val ttml = engine.lyrics(track.id) ?: app.cadence.backend.lyrics.AmllLyrics.fetchTtml(track.id)
+        val lang = engine.lyricsLanguage()
+        val appleTtml = engine.lyrics(track.id)
+        val ttml = appleTtml ?: app.cadence.backend.lyrics.AmllLyrics.fetchTtml(track.id)
         if (ttml.isNullOrBlank()) {
             CadenceLog.i("lyrics", "track=${track.id} none (no TTML)")
             return Lyrics.None
         }
-        val lrc = Ttml.toLrc(ttml)
-        val parsed = runCatching { LrcParser.parse(lrc) }.getOrDefault(Lyrics.None)
+        val lrc = Ttml.toLrc(ttml, lang)
+        var parsed = runCatching { LrcParser.parse(lrc) }.getOrDefault(Lyrics.None)
+        // If Apple returned synced lyrics without translations and AMLL is enabled, attach AMLL's
+        // community translations by nearest line timestamp while preserving Apple's syllable timing.
+        if (appleTtml != null &&
+            parsed is Lyrics.Synced &&
+            parsed.lines.none { !it.translation.isNullOrBlank() } &&
+            app.cadence.backend.lyrics.AmllLyrics.enabled
+        ) {
+            val amllTtml = app.cadence.backend.lyrics.AmllLyrics.fetchTtml(track.id)
+            if (!amllTtml.isNullOrBlank()) {
+                val amllParsed = runCatching { LrcParser.parse(Ttml.toLrc(amllTtml, lang)) }.getOrNull() as? Lyrics.Synced
+                if (amllParsed != null && amllParsed.lines.any { !it.translation.isNullOrBlank() }) {
+                    parsed = Lyrics.Synced(attachTranslationsByTime(parsed.lines, amllParsed.lines))
+                }
+            }
+        }
         val lines = when (parsed) {
             is Lyrics.Synced -> parsed.lines.size
             is Lyrics.Plain -> parsed.text.lines().size
             Lyrics.None -> 0
         }
-        CadenceLog.i("lyrics", "track=${track.id} ttml=${ttml.length}b lrc=$lines lines parsed=${parsed::class.simpleName}")
+        val trCount = (parsed as? Lyrics.Synced)?.lines?.count { !it.translation.isNullOrBlank() } ?: 0
+        CadenceLog.i("lyrics", "track=${track.id} ttml=${ttml.length}b lrc=$lines lines tr=$trCount parsed=${parsed::class.simpleName}")
         if (parsed != Lyrics.None) lyricsCache[track.id] = parsed
         return parsed
+    }
+
+    private fun attachTranslationsByTime(primary: List<LyricLine>, donor: List<LyricLine>): List<LyricLine> {
+        val withTr = donor.filter { !it.translation.isNullOrBlank() }
+        if (withTr.isEmpty()) return primary
+        return primary.map { line ->
+            val match = withTr.minByOrNull { kotlin.math.abs(it.startMs - line.startMs) }
+            if (match != null && kotlin.math.abs(match.startMs - line.startMs) <= 1_500L) {
+                line.copy(translation = match.translation)
+            } else {
+                line
+            }
+        }
     }
 
     override suspend fun checkAlacIntegrity(trackId: String, analyzePcm: Boolean): AlacCheckReport? {

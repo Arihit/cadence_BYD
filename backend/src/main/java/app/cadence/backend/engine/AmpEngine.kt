@@ -309,15 +309,34 @@ class AmpEngine(private val cfg: AmpConfig) {
     suspend fun getText(path: String): String? =
         fetch(catalogUrl(path), "application/ttml+xml", cacheable = true)?.takeIf { it.code in 200..299 }?.body
 
+    /** Target language tag sent to Apple Music's `l[lyrics]` parameter for official translations. */
+    fun lyricsLanguage(): String {
+        val configured = cfg.language.trim()
+        val sysLocale = java.util.Locale.getDefault()
+        val raw = when {
+            configured.startsWith("zh", ignoreCase = true) -> configured
+            sysLocale.language.equals("zh", ignoreCase = true) -> sysLocale.toLanguageTag()
+            configured.isNotBlank() -> configured
+            else -> sysLocale.toLanguageTag().ifBlank { "en-US" }
+        }
+        val low = raw.lowercase().replace('_', '-')
+        if (low.startsWith("zh")) {
+            val isHant = "hant" in low || low.endsWith("-tw") || low.endsWith("-hk") || low.endsWith("-mo")
+            return if (isHant) "zh-Hant-TW" else "zh-Hans-CN"
+        }
+        return raw
+    }
+
     /**
      * Lyrics are served as JSON carrying the TTML payload, not as a TTML media type.
      * Tries word timing first, then line timing; a 404 means the track has none.
      */
     suspend fun lyrics(songId: String): String? {
+        val lang = lyricsLanguage()
         val candidates = listOf(
-            "songs/$songId/syllable-lyrics?l[lyrics]=${cfg.language}&extend=ttmlLocalizations&l[script]=en-Latn",
-            "songs/$songId/lyrics?l[lyrics]=${cfg.language}&extend=ttmlLocalizations&l[script]=en-Latn",
-            "songs/$songId/lyrics?l[lyrics]=${cfg.language}",
+            "songs/$songId/syllable-lyrics?l[lyrics]=$lang&extend=ttmlLocalizations&l[script]=en-Latn",
+            "songs/$songId/lyrics?l[lyrics]=$lang&extend=ttmlLocalizations&l[script]=en-Latn",
+            "songs/$songId/lyrics?l[lyrics]=$lang",
         )
         for (path in candidates) {
             val root = get(path) ?: continue

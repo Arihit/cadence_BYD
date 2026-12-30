@@ -46,6 +46,11 @@ object LrcParser {
                 raw.lastOrNull()?.let { it.background = body }
                 continue
             }
+            if (line.startsWith("[tr:")) {
+                val body = line.removePrefix("[tr:").removeSuffix("]").trim()
+                if (body.isNotEmpty()) raw.lastOrNull()?.let { it.translation = body }
+                continue
+            }
 
             val stamps = mutableListOf<Long>()
             var rest = line
@@ -92,7 +97,7 @@ object LrcParser {
                 ?: nextStart ?: (r.startMs + TAIL_MS)
             val bounded = words.closeEnds(end)
             val bg = r.background?.let { b -> parseWords(b, offset).let { (w, t) -> w.closeEnds(t ?: end) } }.orEmpty()
-            LyricLine(r.startMs.coerceAtLeast(0), end, text, bounded, r.voice, bg)
+            LyricLine(r.startMs.coerceAtLeast(0), end, text, bounded, r.voice, bg, r.translation)
         }.filter { it.text.isNotBlank() }
         return Lyrics.Synced(lines)
     }
@@ -126,6 +131,7 @@ object LrcParser {
 
     private class RawLine(val startMs: Long, val body: String, val voice: Voice) {
         var background: String? = null
+        var translation: String? = null
     }
 }
 

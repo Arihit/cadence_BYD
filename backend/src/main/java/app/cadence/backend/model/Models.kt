@@ -191,6 +191,7 @@ data class LyricLine(
     val words: List<LyricWord> = emptyList(),
     val voice: Voice = Voice.Primary,
     val background: List<LyricWord> = emptyList(),
+    val translation: String? = null,
 )
 
 sealed interface Lyrics {

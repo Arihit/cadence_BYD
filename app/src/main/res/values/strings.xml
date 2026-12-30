@@ -838,4 +838,7 @@
     <string name="sort_favorites_cd">Sort favorite songs</string>
     <string name="sort_newest_first">Newest first</string>
     <string name="sort_oldest_first">Oldest first</string>
+    <string name="player_translate_lyrics">Translate lyrics</string>
+    <string name="set_lyrics_translation">Lyrics translation</string>
+    <string name="set_lyrics_translation_sub">Show translated lyrics below non-native lines when available</string>
 </resources>

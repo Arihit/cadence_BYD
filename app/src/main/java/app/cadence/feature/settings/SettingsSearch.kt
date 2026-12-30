@@ -94,6 +94,7 @@ internal val SETTINGS_INDEX: List<SettingEntry> = listOf(
     SettingEntry(R.string.set_word_highlight, SettingsPage.Lyrics, "karaoke sync"),
     SettingEntry(R.string.set_depth_blur, SettingsPage.Lyrics, "blur focus"),
     SettingEntry(R.string.set_lyrics_pulse, SettingsPage.Lyrics, "beat pulse reactive background"),
+    SettingEntry(R.string.set_lyrics_translation, SettingsPage.Lyrics, "translate lyrics chinese bilingual"),
     SettingEntry(R.string.set_amll_fallback, SettingsPage.Lyrics, "amll ttml db lyrics fallback"),
 
     SettingEntry(R.string.set_files_folders, SettingsPage.Downloads, "location storage"),

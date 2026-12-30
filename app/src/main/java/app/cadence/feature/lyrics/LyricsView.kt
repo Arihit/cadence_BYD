@@ -329,6 +329,23 @@ private fun LyricLineItem(
     ) {
         val karaoke = settings.karaoke && isActive && line.words.isNotEmpty()
         KaraokeText(line.text, line.words, style, color, alpha, karaoke, clock)
+        val translation = line.translation
+        if (settings.lyricsTranslation && !translation.isNullOrBlank()) {
+            val trBase = MaterialTheme.typography.titleMedium
+            val trStyle = trBase.copy(
+                fontSize = trBase.fontSize * settings.lyricsScale,
+                lineHeight = trBase.lineHeight * settings.lyricsScale * 1.15f,
+                fontWeight = FontWeight.Medium,
+                textAlign = align,
+                lineBreak = LineBreak.Heading,
+            )
+            Text(
+                text = translation,
+                style = trStyle,
+                color = color.copy(alpha = (alpha * 0.78f).coerceIn(0.22f, 0.88f)),
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
         if (line.background.isNotEmpty()) {
             val bgStyle = MaterialTheme.typography.titleLarge.copy(
                 fontSize = MaterialTheme.typography.titleLarge.fontSize * settings.lyricsScale,
